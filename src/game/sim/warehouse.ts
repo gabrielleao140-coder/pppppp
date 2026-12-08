@@ -13,7 +13,6 @@ import {
   MODAL_LABEL,
   MODAL_ORDER,
   MODAL_SPECS,
-  canStoreInSlot,
   canWithdrawFromSlot,
   type LogisticsCargo,
   type LogisticsState,
@@ -25,6 +24,7 @@ import {
   AGV_ROUTE_OPTIONS,
   AISLE_AGV_ROUTES,
   MODAL_STATIONS,
+  PRE_STORAGE,
   TERMINAL_POINT,
   TERMINAL_STAGING,
   ZONES,
@@ -33,6 +33,7 @@ import {
   type AgvPoint,
   type AgvRouteId,
   type AgvRouteOption,
+  type PreStorageSector,
   type ZoneId,
 } from "./warehouseWorld";
 
@@ -159,6 +160,8 @@ export interface AisleAgv {
 export interface AgvCargoTarget {
   cargoId: number;
   slotIdx: number;
+  preStorageSector?: PreStorageSector;
+  preStorageSlotIdx?: number;
   stagingSlotIdx?: number;
   dropPoint: AgvPoint;
 }
@@ -776,15 +779,17 @@ export function buildMagneticPath(from: AgvPoint, to: AgvPoint, route: AgvRouteO
       pushPoint(pts, { x: blocoEntryX, z: route.trunkZ });
     }
   } else if (startZone === "portaPaletes") {
-    const fromCorZ = nearestRackCorridorZ(from.z);
+    const isWestEntrance = from.x <= 27.0;
+    const fromCorZ = isWestEntrance ? from.z : nearestRackCorridorZ(from.z);
+    const spineX = isWestEntrance ? rackEntryX : route.rackSpineX;
     pushPoint(pts, { x: from.x, z: fromCorZ });
     if (goingEast) {
-      pushPoint(pts, { x: route.rackSpineX, z: fromCorZ });
-      pushPoint(pts, { x: route.rackSpineX, z: route.rackEntryZ });
+      pushPoint(pts, { x: spineX, z: fromCorZ });
+      pushPoint(pts, { x: spineX, z: route.rackEntryZ });
       pushPoint(pts, { x: route.expeditionDropX, z: route.rackEntryZ });
     } else {
-      pushPoint(pts, { x: route.rackSpineX, z: fromCorZ });
-      pushPoint(pts, { x: route.rackSpineX, z: route.rackEntryZ });
+      pushPoint(pts, { x: spineX, z: fromCorZ });
+      pushPoint(pts, { x: spineX, z: route.rackEntryZ });
       pushPoint(pts, { x: rackEntryX, z: route.rackEntryZ });
     }
   } else {
@@ -825,10 +830,12 @@ export function buildMagneticPath(from: AgvPoint, to: AgvPoint, route: AgvRouteO
     pushPoint(pts, { x: to.x, z: route.trunkZ });
     pushPoint(pts, to);
   } else if (endZone === "portaPaletes") {
-    const toCorZ = nearestRackCorridorZ(to.z);
+    const isWestEntrance = to.x <= 27.0;
+    const spineX = isWestEntrance ? rackEntryX : route.rackSpineX;
+    const toCorZ = isWestEntrance ? to.z : nearestRackCorridorZ(to.z);
     if (Math.abs(cur().z - toCorZ) > 0.4) {
-      pushPoint(pts, { x: route.rackSpineX, z: cur().z });
-      pushPoint(pts, { x: route.rackSpineX, z: toCorZ });
+      pushPoint(pts, { x: spineX, z: cur().z });
+      pushPoint(pts, { x: spineX, z: toCorZ });
     }
     appendOrtho(pts, cur(), to, true);
   } else {
@@ -887,32 +894,72 @@ export function cycleAgvRoute(g: Game, player: number): boolean {
   return true;
 }
 
-function slotDropPoint(slot: StorageSlot): AgvPoint {
-  if (slot.kind === "bloco") {
-    return { x: slot.x, z: Math.max(8.6, slot.z + 1.2) };
-  }
-  return { x: slot.x, z: slot.z + 2.0 };
+function preStorageKey(sector: PreStorageSector, idx: number): string {
+  return `${sector}:${idx}`;
 }
 
-function findStorageSlotForAgv(
+function hasStorageRoomForProduct(
   s: LogisticsState,
-  cargo: LogisticsCargo,
-  preferredSector: "bloco" | "portaPaletes",
-  reservedSlots: Set<number>,
-): { slotIdx: number; slot: StorageSlot; dropPoint: AgvPoint } | null {
-  const sectors: readonly ("bloco" | "portaPaletes")[] =
-    preferredSector === "bloco" ? ["bloco", "portaPaletes"] : ["portaPaletes", "bloco"];
-  for (const sector of sectors) {
-    for (let i = 0; i < s.slots.length; i++) {
-      if (reservedSlots.has(i)) continue;
-      const slot = s.slots[i];
-      if (!slot || slot.kind !== sector) continue;
-      if (canStoreInSlot(s, slot, cargo, "jack", 0).ok) {
-        return { slotIdx: i, slot, dropPoint: slotDropPoint(slot) };
+  sector: PreStorageSector,
+  product: ProductKind,
+): boolean {
+  return s.slots.some((q) => q.kind === sector && q.product === product && q.cargo < 0);
+}
+
+function freePreStorageSlot(
+  s: LogisticsState,
+  sector: PreStorageSector,
+  reservedPreStorage: Set<string>,
+): number {
+  const area = PRE_STORAGE[sector];
+  const occupied = new Set<number>();
+  for (const c of s.cargo) {
+    if (c.status === "pre_armazenagem" && !c.holder) {
+      if (
+        c.preStorageSector === sector &&
+        typeof c.preStorageSlot === "number" &&
+        c.preStorageSlot >= 0
+      ) {
+        occupied.add(c.preStorageSlot);
+      } else {
+        const idx = area.slots.findIndex((sl) => near(c.x, c.z, sl.x, sl.z, 0.6));
+        if (idx >= 0) occupied.add(idx);
       }
     }
   }
+  for (let i = 0; i < area.slots.length; i++) {
+    if (!occupied.has(i) && !reservedPreStorage.has(preStorageKey(sector, i))) return i;
+  }
+  return -1;
+}
+
+function targetSectorForProduct(
+  s: LogisticsState,
+  product: ProductKind,
+  preferredSector: PreStorageSector,
+): PreStorageSector | null {
+  const other: PreStorageSector = preferredSector === "bloco" ? "portaPaletes" : "bloco";
+  if (hasStorageRoomForProduct(s, preferredSector, product)) return preferredSector;
+  if (hasStorageRoomForProduct(s, other, product)) return other;
   return null;
+}
+
+function findPreStorageTarget(
+  s: LogisticsState,
+  cargo: LogisticsCargo,
+  preferredSector: PreStorageSector,
+  reservedPreStorage: Set<string>,
+): { sector: PreStorageSector; preStorageSlotIdx: number; dropPoint: AgvPoint } | null {
+  const sector = targetSectorForProduct(s, cargo.product, preferredSector);
+  if (!sector) return null;
+  const preStorageSlotIdx = freePreStorageSlot(s, sector, reservedPreStorage);
+  if (preStorageSlotIdx < 0) return null;
+  const pos = PRE_STORAGE[sector].slots[preStorageSlotIdx] ?? PRE_STORAGE[sector];
+  return {
+    sector,
+    preStorageSlotIdx,
+    dropPoint: { x: pos.x, z: pos.z },
+  };
 }
 
 function receivingPickupPoint(cargo: LogisticsCargo): AgvPoint {
@@ -924,7 +971,7 @@ function receivingPickupPoint(cargo: LogisticsCargo): AgvPoint {
 
 function reservedAgvIds(d: WarehouseRun, selfIdx: number) {
   const cargoIds = new Set<number>();
-  const slotIndices = new Set<number>();
+  const preStorageSlots = new Set<string>();
   const stagingSlots = new Set<number>();
   const activeCount = AGV_COUNT[d.agvLevel] ?? 0;
   for (let i = 0; i < activeCount; i++) {
@@ -933,14 +980,16 @@ function reservedAgvIds(d: WarehouseRun, selfIdx: number) {
     for (const id of a.cargo) cargoIds.add(id);
     for (const t of a.targets) {
       cargoIds.add(t.cargoId);
-      if (t.slotIdx >= 0) slotIndices.add(t.slotIdx);
+      if (t.preStorageSector && t.preStorageSlotIdx !== undefined && t.preStorageSlotIdx >= 0) {
+        preStorageSlots.add(preStorageKey(t.preStorageSector, t.preStorageSlotIdx));
+      }
       if (t.stagingSlotIdx !== undefined && t.stagingSlotIdx >= 0) {
         stagingSlots.add(t.stagingSlotIdx);
       }
     }
     if (i !== selfIdx && a.pickupCargoId >= 0) cargoIds.add(a.pickupCargoId);
   }
-  return { cargoIds, slotIndices, stagingSlots };
+  return { cargoIds, preStorageSlots, stagingSlots };
 }
 
 function freeTerminalStagingSlot(s: LogisticsState, reservedStaging: Set<number>): number {
@@ -965,8 +1014,13 @@ function pickReceivingCargoForAgv(
   g: Game,
   route: AgvRouteOption,
   reservedCargo: Set<number>,
-  reservedSlots: Set<number>,
-): { cargo: LogisticsCargo; slotIdx: number; dropPoint: AgvPoint } | null {
+  reservedPreStorage: Set<string>,
+): {
+  cargo: LogisticsCargo;
+  sector: PreStorageSector;
+  preStorageSlotIdx: number;
+  dropPoint: AgvPoint;
+} | null {
   const s = g.logistics;
   const candidates = s.cargo
     .filter(
@@ -982,8 +1036,15 @@ function pickReceivingCargoForAgv(
     .sort((a, b) => a.deadline - b.deadline || a.id - b.id);
 
   for (const c of candidates) {
-    const found = findStorageSlotForAgv(s, c, route.preferredSector, reservedSlots);
-    if (found) return { cargo: c, slotIdx: found.slotIdx, dropPoint: found.dropPoint };
+    const found = findPreStorageTarget(s, c, route.preferredSector, reservedPreStorage);
+    if (found) {
+      return {
+        cargo: c,
+        sector: found.sector,
+        preStorageSlotIdx: found.preStorageSlotIdx,
+        dropPoint: found.dropPoint,
+      };
+    }
   }
   return null;
 }
@@ -1069,9 +1130,13 @@ function pickStagingCargoForAgv(
   if (anyOrderNeedsStaging && chosen.orderPriority > 0 && totalStaged >= 2) return null;
 
   const slotPos = TERMINAL_STAGING.slots[stagingSlotIdx] ?? TERMINAL_STAGING;
+  const pickupPoint: AgvPoint =
+    chosen.slot.kind === "bloco"
+      ? { x: chosen.slot.x, z: Math.max(8.6, chosen.slot.z + 1.2) }
+      : { x: chosen.slot.x, z: chosen.slot.z + 2.0 };
   return {
     cargo: chosen.cargo,
-    pickupPoint: slotDropPoint(chosen.slot),
+    pickupPoint,
     stagingSlotIdx,
     dropPoint: { x: slotPos.x, z: slotPos.z },
   };
@@ -1151,48 +1216,55 @@ function attachCargoToAgv(s: LogisticsState, agvIndex: number, cargo: LogisticsC
     if (slot) slot.cargo = -1;
     cargo.slot = -1;
   }
+  cargo.preStorageSlot = -1;
+  delete cargo.preStorageSector;
   cargo.holder = { type: "agv", id: agvIndex };
   cargo.status = "carregado";
   cargo.cooldown = 0;
 }
 
+/** O AGV 1 apenas transporta o palete até a pré-armazenagem; não pontua, não dá coins nem conta como armazenado. */
 function commitAgvStore(
   g: Game,
-  agvIndex: number,
-  a: AGV,
   cargo: LogisticsCargo,
-  slotIdx: number,
-  slot: StorageSlot,
-) {
+  sector: PreStorageSector,
+  preStorageSlotIdx: number,
+): boolean {
   const s = g.logistics;
+  const area = PRE_STORAGE[sector];
+  const freeIdx =
+    preStorageSlotIdx >= 0 &&
+    preStorageSlotIdx < area.slots.length &&
+    !s.cargo.some(
+      (c) =>
+        c.id !== cargo.id &&
+        c.status === "pre_armazenagem" &&
+        c.preStorageSector === sector &&
+        c.preStorageSlot === preStorageSlotIdx,
+    )
+      ? preStorageSlotIdx
+      : freePreStorageSlot(s, sector, new Set());
+  if (freeIdx < 0) return false;
+
+  const pos = area.slots[freeIdx] ?? area;
   cargo.holder = null;
-  cargo.slot = slotIdx;
-  slot.cargo = cargo.id;
-  cargo.x = slot.x;
-  cargo.z = slot.z;
-  cargo.y = slot.kind === "bloco" ? 0.22 : 0.48;
-  cargo.status = "armazenado";
+  cargo.slot = -1;
+  cargo.preStorageSector = sector;
+  cargo.preStorageSlot = freeIdx;
+  cargo.status = "pre_armazenagem";
+  cargo.x = pos.x;
+  cargo.z = pos.z;
+  cargo.y = 0.22;
   cargo.cooldown = 0;
   g.events.push({ type: "place" });
-
-  const wasStored = cargo.storedOnce;
-  const routeBit = 1 << agvIndex;
-  if (!wasStored) {
-    cargo.storedOnce = true;
-    s.stored++;
-  }
-  if (!wasStored && ((cargo.agvCounted ?? 0) & routeBit) === 0) {
-    cargo.agvCounted = (cargo.agvCounted ?? 0) | routeBit;
-    const mult = g.level.logistics?.coinMultiplier ?? 1;
-    const coins = Math.max(1, Math.round(8 * mult));
-    g.stats.delivered++;
-    g.score += 25;
-    g.extra.coins += coins;
-    const w = g.extra.workers[a.owner];
-    if (w) w.delivered++;
-    notice(g, `AGV: armazenado (${slot.label}) · +${coins} coins`, cargo.x, cargo.z, true);
-    g.events.push({ type: "logistics", good: true });
-  }
+  notice(
+    g,
+    `AGV: ${PRODUCT_LABEL[cargo.product]} na pré-armazenagem (${sector === "bloco" ? "Bloco" : "Porta-paletes"})`,
+    pos.x,
+    pos.z,
+    true,
+  );
+  return true;
 }
 
 function commitAgvStage(g: Game, _agvIndex: number, cargo: LogisticsCargo, stagingSlotIdx: number) {
@@ -1228,7 +1300,7 @@ function commitAgvStage(g: Game, _agvIndex: number, cargo: LogisticsCargo, stagi
 
 function assignNextTask(g: Game, agvIndex: number, a: AGV, route: AgvRouteOption): boolean {
   const d = g.logistics.delivery;
-  const { cargoIds, slotIndices, stagingSlots } = reservedAgvIds(d, agvIndex);
+  const { cargoIds, preStorageSlots, stagingSlots } = reservedAgvIds(d, agvIndex);
 
   if (agvIndex === 1) {
     const stageTask = pickStagingCargoForAgv(g, cargoIds, stagingSlots);
@@ -1243,7 +1315,7 @@ function assignNextTask(g: Game, agvIndex: number, a: AGV, route: AgvRouteOption
     }
   }
 
-  const storeTask = pickReceivingCargoForAgv(g, route, cargoIds, slotIndices);
+  const storeTask = pickReceivingCargoForAgv(g, route, cargoIds, preStorageSlots);
   if (storeTask) {
     const pt = receivingPickupPoint(storeTask.cargo);
     a.role = "store";
@@ -1315,14 +1387,16 @@ function stepAgvs(g: Game, dt: number) {
           a.pickupPoint = null;
           if (wanted && !wanted.holder) {
             if (a.role === "store" && !wanted.storedOnce) {
-              const { slotIndices } = reservedAgvIds(d, i);
-              const found = findStorageSlotForAgv(s, wanted, route.preferredSector, slotIndices);
+              const { preStorageSlots } = reservedAgvIds(d, i);
+              const found = findPreStorageTarget(s, wanted, route.preferredSector, preStorageSlots);
               if (found) {
                 attachCargoToAgv(s, i, wanted);
                 a.cargo.push(wanted.id);
                 a.targets.push({
                   cargoId: wanted.id,
-                  slotIdx: found.slotIdx,
+                  slotIdx: -1,
+                  preStorageSector: found.sector,
+                  preStorageSlotIdx: found.preStorageSlotIdx,
                   dropPoint: found.dropPoint,
                 });
                 g.events.push({ type: "pickup" });
@@ -1348,9 +1422,9 @@ function stepAgvs(g: Game, dt: number) {
 
           let chainedPickup = false;
           if (a.cargo.length > 0 && a.cargo.length < capacity) {
-            const { cargoIds, slotIndices, stagingSlots } = reservedAgvIds(d, i);
+            const { cargoIds, preStorageSlots, stagingSlots } = reservedAgvIds(d, i);
             if (a.role === "store") {
-              const nextStore = pickReceivingCargoForAgv(g, route, cargoIds, slotIndices);
+              const nextStore = pickReceivingCargoForAgv(g, route, cargoIds, preStorageSlots);
               if (nextStore) {
                 const pt = receivingPickupPoint(nextStore.cargo);
                 a.pickupCargoId = nextStore.cargo.id;
@@ -1393,39 +1467,43 @@ function stepAgvs(g: Game, dt: number) {
             ? s.cargo.find((c) => c.id === currentTarget.cargoId)
             : undefined;
           let rerouted = false;
+          let waitForSpace = false;
           if (currentTarget && cargo) {
             if (a.role === "store") {
-              const slotIdx = currentTarget.slotIdx;
-              let slot = s.slots[slotIdx];
-              if (!slot || !canStoreInSlot(s, slot, cargo, "jack", 0).ok) {
-                const { slotIndices } = reservedAgvIds(d, i);
-                slotIndices.delete(slotIdx);
-                const replacement = findStorageSlotForAgv(
+              const sector = currentTarget.preStorageSector ?? route.preferredSector;
+              const desiredSlot = currentTarget.preStorageSlotIdx ?? 0;
+              const placed = commitAgvStore(g, cargo, sector, desiredSlot);
+              if (placed) {
+                a.completed++;
+              } else {
+                const { preStorageSlots } = reservedAgvIds(d, i);
+                if (
+                  currentTarget.preStorageSector &&
+                  currentTarget.preStorageSlotIdx !== undefined
+                ) {
+                  preStorageSlots.delete(
+                    preStorageKey(currentTarget.preStorageSector, currentTarget.preStorageSlotIdx),
+                  );
+                }
+                const replacement = findPreStorageTarget(
                   s,
                   cargo,
                   route.preferredSector,
-                  slotIndices,
+                  preStorageSlots,
                 );
                 if (replacement) {
-                  currentTarget.slotIdx = replacement.slotIdx;
+                  currentTarget.preStorageSector = replacement.sector;
+                  currentTarget.preStorageSlotIdx = replacement.preStorageSlotIdx;
                   currentTarget.dropPoint = replacement.dropPoint;
                   a.path = buildMagneticPath({ x: a.x, z: a.z }, replacement.dropPoint, route);
                   a.waypoint = 0;
                   rerouted = true;
                 } else {
-                  slot = undefined;
+                  // Todas as 3 vagas de pré-armazenagem do setor estão ocupadas: aguarda liberar vaga.
+                  a.stopped = true;
+                  a.waiting = 0.35 * assist.agvWaitMult;
+                  waitForSpace = true;
                 }
-              }
-              if (!rerouted && slot) {
-                commitAgvStore(g, i, a, cargo, slotIdx, slot);
-                a.completed++;
-              } else if (!rerouted) {
-                cargo.holder = null;
-                cargo.status = "recebimento";
-                cargo.x = a.x;
-                cargo.z = a.z;
-                cargo.y = 0.22;
-                cargo.cooldown = 1;
               }
             } else {
               commitAgvStage(g, i, cargo, currentTarget.stagingSlotIdx ?? 0);
@@ -1433,7 +1511,7 @@ function stepAgvs(g: Game, dt: number) {
             }
           }
 
-          if (!rerouted) {
+          if (!rerouted && !waitForSpace) {
             if (currentTarget) {
               a.targets.shift();
               a.cargo = a.cargo.filter((id) => id !== currentTarget.cargoId);
@@ -1527,6 +1605,11 @@ export function warehouseHint(g: Game, p: Player, localControls = false): string
   const keyIdx = localControls ? 0 : p.id;
   const key = interactionKey(keyIdx);
   if (d.terminalUsers[p.id]) {
+    if (g.players.length === 2 && !localControls) {
+      return p.id === 0
+        ? "Terminal aberto · [W/S] prod · [A/D] qtd · [1–4] modal · [E] expedir · [Q/⌫/Esc] fechar"
+        : "Terminal aberto · Mouse/[↑↓] prod · [←→] qtd · [N4/N6] modal · [N1/Enter] expedir · [N2/Esc] fechar";
+    }
     return "Terminal de Distribuição aberto · [1–4] modal · [Enter] expedir · [Esc] fechar";
   }
   if (near(p.pos.x, p.pos.z, TERMINAL_POINT.x, TERMINAL_POINT.z, 2.2)) {

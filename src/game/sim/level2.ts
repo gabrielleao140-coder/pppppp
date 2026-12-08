@@ -11,7 +11,7 @@ export const LEVEL_2: LevelDef = {
   subtitle: "Armazenagem e Entrega",
   seed: 2026,
   duration: 300,
-  stars: [280, 620, 1020],
+  stars: [630, 1120, 1540],
   mode: "warehouse",
   grid: warehouseGrid(),
   products: ["lanterna", "radio", "controle"],

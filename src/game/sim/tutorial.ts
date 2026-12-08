@@ -1150,8 +1150,8 @@ interface AgvTutorialStepDef {
 const AGV_TUTORIAL_STEPS: AgvTutorialStepDef[] = [
   {
     id: "agv_receive_store",
-    title: "Ver AGV armazenar no Recebimento",
-    text: "Vá ao Recebimento e acompanhe o AGV 1 coletar e armazenar um palete (+8 coins × mult. e +25 pontos).",
+    title: "Ver AGV abastecer a pré-armazenagem",
+    text: "Vá ao Recebimento e acompanhe o AGV 1 levar um palete até a pré-armazenagem do setor; depois armazene-o na vaga certa para pontuar.",
     maintain(g, st) {
       if (
         g.players.some(
@@ -1166,7 +1166,7 @@ const AGV_TUTORIAL_STEPS: AgvTutorialStepDef[] = [
       const agv0 = g.logistics.delivery.agvs[0];
       if (
         (agv0?.completed ?? 0) > st.baselineAgv0Completed ||
-        g.logistics.cargo.some((c) => ((c.agvCounted ?? 0) & 1) !== 0)
+        g.logistics.cargo.some((c) => c.status === "pre_armazenagem")
       ) {
         st.observedAgvStore = true;
       }
@@ -1189,7 +1189,7 @@ const AGV_TUTORIAL_STEPS: AgvTutorialStepDef[] = [
           kind: "tutorial",
           x: agv0.x,
           z: agv0.z,
-          label: "Ver AGV 1 armazenar",
+          label: "Ver AGV 1 transportar",
         };
       }
       return {

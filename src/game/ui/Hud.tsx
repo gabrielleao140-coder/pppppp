@@ -5,10 +5,11 @@ import { SplitWarehouseHud } from "./SplitWarehouseHud";
 import { AgvTutorialHud, TutorialHud } from "./TutorialHud";
 import { Coins, Pause, TriangleAlert, Volume2, VolumeX, Zap } from "lucide-react";
 import { PLAYER_COLORS } from "../colors";
+import { LEVELS } from "../levels";
 import { useUI } from "../store";
 import { difficultySummary, normalizeDifficultyMode } from "../sim/difficulty";
 import { ITEM_LABEL, PRODUCT_LABEL, RECIPES } from "../sim/items";
-import { comboMultiplier } from "../sim/scoring";
+import { comboMultiplier, scaleThresholds } from "../sim/scoring";
 import type { Order } from "../sim/types";
 
 function fmt(s: number) {
@@ -99,12 +100,18 @@ function ClockScoreHud() {
   const trainingMode = useUI((s) => s.trainingMode || Boolean(s.hud.tutorial));
   const splitActive = useUI((s) => Boolean(s.hud.logistics?.splitActive));
   const players = useUI((s) => s.hud.evolution?.workers.length ?? s.players);
+  const levelIndex = useUI((s) => (s.onlineRun ? s.onlineRun.config.levelIndex : s.selectedLevel));
   const difficultyMode = useUI((s) =>
     s.onlineRun
       ? normalizeDifficultyMode(s.onlineRun.config.difficultyMode)
       : s.progress.difficultyMode,
   );
   const diff = difficultySummary(players, difficultyMode);
+  const [star1, star2, star3] = scaleThresholds(
+    (LEVELS[levelIndex] ?? LEVELS[0]!).stars,
+    players,
+    difficultyMode,
+  );
   const mult = comboMultiplier(combo);
   const lowTime = timeLeft <= 15 && phase === "playing";
   if (splitActive) return null;
@@ -166,6 +173,9 @@ function ClockScoreHud() {
             </div>
             <div className="tabular text-[10px] font-semibold text-muted-foreground">
               Metas {diff.starScaleText} · Máx {diff.maxOrders} ped. · Prensa {diff.pressOvertime}s
+            </div>
+            <div className="tabular text-[10px] font-semibold text-primary">
+              ★ {star1} · ★★ {star2} · ★★★ {star3}
             </div>
           </div>
         </>

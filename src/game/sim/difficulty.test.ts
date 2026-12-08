@@ -222,10 +222,10 @@ describe("dificuldade por número de jogadores", () => {
 
     const l2Targets = counts.map((n) => level2StarsFor(n));
     expect(l2Targets).toEqual([
-      [140, 310, 510],
-      [280, 620, 1020],
-      [364, 806, 1326],
-      [448, 992, 1632],
+      [315, 560, 770],
+      [630, 1120, 1540],
+      [819, 1456, 2002],
+      [1008, 1792, 2464],
     ]);
 
     for (let i = 0; i < 3; i++) {
@@ -385,8 +385,8 @@ describe("dificuldade por número de jogadores", () => {
     expect(penaltiesFor(2, "dificil").expired).toBeGreaterThan(penaltiesFor(2, "padrao").expired);
 
     // Fase 2
-    expect(level2StarsFor(2, "facil")).toEqual([224, 496, 816]);
-    expect(level2StarsFor(2, "dificil")).toEqual([336, 744, 1224]);
+    expect(level2StarsFor(2, "facil")).toEqual([504, 896, 1232]);
+    expect(level2StarsFor(2, "dificil")).toEqual([756, 1344, 1848]);
     expect(
       warehouseOrderDeadlineFor({ vip: false, quantity: 1, wave: 1 }, 2, "facil"),
     ).toBeGreaterThan(warehouseOrderDeadlineFor({ vip: false, quantity: 1, wave: 1 }, 2, "padrao"));

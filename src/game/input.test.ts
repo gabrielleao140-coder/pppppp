@@ -1,7 +1,29 @@
-import { describe, expect, it } from "vitest";
-import { BINDINGS, gamepadToInput, keyboardToInput } from "./input";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  attachKeyboard,
+  BINDINGS,
+  clearPressed,
+  gamepadToInput,
+  keyboardToInput,
+  readInputs,
+} from "./input";
+
+function setPointerLock(el: Element | null) {
+  Object.defineProperty(document, "pointerLockElement", {
+    configurable: true,
+    get: () => el,
+  });
+}
 
 describe("controles", () => {
+  const cleanups: Array<() => void> = [];
+
+  afterEach(() => {
+    while (cleanups.length > 0) cleanups.pop()?.();
+    setPointerLock(null);
+    clearPressed();
+  });
+
   it("W/↑ anda para o fundo da fábrica (-Z) e D/→ para a direita (+X)", () => {
     const p1 = keyboardToInput(new Set(["KeyW", "KeyD"]), new Set(), BINDINGS[0]!);
     expect(p1.moveZ).toBe(-1);
@@ -89,5 +111,187 @@ describe("controles", () => {
     buttons[5] = { pressed: false };
     const releasedPad = gamepadToInput({ axes: [0, -1], buttons }, 11);
     expect(releasedPad.sprint).toBe(false);
+  });
+
+  it("em 2 jogadores na Fase 2, mouse e setas/numpad vão só para J2 e J1 usa só teclado esquerdo", () => {
+    cleanups.push(attachKeyboard());
+    const canvas = document.createElement("canvas");
+    setPointerLock(canvas);
+
+    // Movimento de mouse + cliques + roda vão exclusivamente para J2 (índice 1)
+    const move = new MouseEvent("mousemove");
+    Object.defineProperty(move, "movementX", { value: 18 });
+    Object.defineProperty(move, "movementY", { value: -9 });
+    window.dispatchEvent(move);
+    window.dispatchEvent(new MouseEvent("mousedown", { button: 0 }));
+    window.dispatchEvent(new MouseEvent("mousedown", { button: 2 }));
+    window.dispatchEvent(new MouseEvent("mousedown", { button: 1 }));
+    window.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+
+    // Teclas do J1 simultâneas
+    window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW" }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyE" }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyC" }));
+
+    const [p1, p2] = readInputs(2, { warehouseMode: true });
+    expect(p1).toMatchObject({
+      moveZ: -1,
+      lookX: 0,
+      lookY: 0,
+      pick: false,
+      interact: true,
+      cameraToggle: true,
+      forkUp: false,
+      forkDown: false,
+    });
+    expect(p2).toMatchObject({
+      lookX: 18,
+      lookY: -9,
+      pick: true,
+      interact: true,
+      interactPressed: true,
+      lookReset: true,
+      forkUp: true,
+      forkDown: false,
+      cameraToggle: false,
+    });
+
+    // Soltar teclas/botão direito e testar Numpad do J2 (Numpad0, Numpad1, Numpad2, Numpad3, Numpad5, Numpad7, Numpad8)
+    window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyW" }));
+    window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyE" }));
+    window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyC" }));
+    window.dispatchEvent(new MouseEvent("mouseup", { button: 2 }));
+    clearPressed();
+
+    for (const code of [
+      "ArrowDown",
+      "Numpad0",
+      "Numpad1",
+      "Numpad2",
+      "Numpad3",
+      "Numpad7",
+      "Numpad8",
+    ]) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { code }));
+    }
+    const [p1b, p2b] = readInputs(2, { warehouseMode: true });
+    expect(p1b).toMatchObject({
+      moveX: 0,
+      moveZ: 0,
+      pick: false,
+      interact: false,
+      dash: false,
+      lookReset: false,
+      forkUp: false,
+      cameraToggle: false,
+    });
+    expect(p2b).toMatchObject({
+      moveZ: 1,
+      lookReset: true,
+      pick: true,
+      interact: true,
+      dash: true,
+      sprint: true,
+      forkUp: true,
+      cameraToggle: true,
+    });
+
+    for (const code of [
+      "ArrowDown",
+      "Numpad0",
+      "Numpad1",
+      "Numpad2",
+      "Numpad3",
+      "Numpad7",
+      "Numpad8",
+    ]) {
+      window.dispatchEvent(new KeyboardEvent("keyup", { code }));
+    }
+    window.dispatchEvent(new KeyboardEvent("keydown", { code: "Numpad5" }));
+    const [, p2c] = readInputs(2, { warehouseMode: true });
+    expect(p2c?.forkDown).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keyup", { code: "Numpad5" }));
+  });
+
+  it("primeiro clique sem pointer lock ativo não dispara Pegar e bloqueia interações no terminal", () => {
+    cleanups.push(attachKeyboard());
+    setPointerLock(null);
+
+    const canvas = document.createElement("canvas");
+    canvas.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+    window.dispatchEvent(new MouseEvent("mousedown", { button: 2 }));
+
+    const [p1, p2] = readInputs(2, { warehouseMode: true });
+    expect(p1?.pick).toBe(false);
+    expect(p2?.pick).toBe(false);
+    expect(p2?.interact).toBe(false);
+
+    // Teclas numéricas de cima (Digit1..4) escolhem modal e não disparam nenhuma ação no J2
+    window.dispatchEvent(new KeyboardEvent("keydown", { code: "Digit2" }));
+    const [p1m, p2m] = readInputs(2, { warehouseMode: true });
+    expect(p1m?.modalSelect).toBe("ferroviario");
+    expect(p2m?.pick).toBe(false);
+    expect(p2m?.interact).toBe(false);
+    expect(p2m?.dash).toBe(false);
+    expect(p2m?.forkUp).toBe(false);
+    expect(p2m?.forkDown).toBe(false);
+    expect(p2m?.lookReset).toBe(false);
+    expect(p2m?.cameraToggle).toBe(false);
+    window.dispatchEvent(new KeyboardEvent("keyup", { code: "Digit2" }));
+
+    // Com o terminal aberto apenas para J1, E não dispara ação de mundo no J1 nem trava o J2
+    window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyE" }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { code: "Numpad1" }));
+    const [p1Term, p2Free] = readInputs(2, {
+      warehouseMode: true,
+      terminalUsers: [true, false],
+    });
+    expect(p1Term?.interactPressed).toBe(false);
+    expect(p1Term?.contextPressed).toBe(false);
+    expect(p2Free?.pick).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyE" }));
+    window.dispatchEvent(new KeyboardEvent("keyup", { code: "Numpad1" }));
+  });
+
+  it("em 1 jogador e no modo online local, teclado completo e mouse continuam mesclados em J1", () => {
+    cleanups.push(attachKeyboard());
+    const canvas = document.createElement("canvas");
+    setPointerLock(canvas);
+
+    const move = new MouseEvent("mousemove");
+    Object.defineProperty(move, "movementX", { value: 12 });
+    Object.defineProperty(move, "movementY", { value: 6 });
+    window.dispatchEvent(move);
+    window.dispatchEvent(new KeyboardEvent("keydown", { code: "ArrowUp" }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { code: "Numpad8" }));
+
+    const [solo] = readInputs(1, { warehouseMode: true });
+    expect(solo).toMatchObject({
+      moveZ: -1,
+      lookX: 12,
+      lookY: 6,
+      forkUp: true,
+    });
+
+    const move2 = new MouseEvent("mousemove");
+    Object.defineProperty(move2, "movementX", { value: 7 });
+    window.dispatchEvent(move2);
+    const [onlineLocal, onlineRemoteSlot] = readInputs(2, {
+      singleLocalPlayer: true,
+      warehouseMode: true,
+    });
+    expect(onlineLocal).toMatchObject({
+      moveZ: -1,
+      lookX: 7,
+      forkUp: true,
+    });
+    expect(onlineRemoteSlot).toMatchObject({
+      moveZ: 0,
+      lookX: 0,
+      forkUp: false,
+    });
+
+    window.dispatchEvent(new KeyboardEvent("keyup", { code: "ArrowUp" }));
+    window.dispatchEvent(new KeyboardEvent("keyup", { code: "Numpad8" }));
   });
 });

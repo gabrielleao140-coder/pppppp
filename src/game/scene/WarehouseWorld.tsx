@@ -12,6 +12,7 @@ import {
   AISLE_AGV_ROUTES,
   HALL_WALL,
   MODAL_STATIONS,
+  PRE_STORAGE,
   SUPPLIER_DOCK,
   TERMINAL_POINT,
   TERMINAL_STAGING,
@@ -229,6 +230,16 @@ export function WarehouseWorld({ splitActive = false }: { splitActive?: boolean 
       add(slot.x + 0.5, 0.022, slot.z, 0.08, 0.02, 1.05, "#3ecf8e");
     }
 
+    // Áreas de pré-armazenagem na entrada de cada setor (3 vagas cada para o AGV 1)
+    for (const area of [PRE_STORAGE.bloco, PRE_STORAGE.portaPaletes]) {
+      for (const slot of area.slots) {
+        add(slot.x, 0.022, slot.z - 0.52, 1.05, 0.02, 0.08, area.color);
+        add(slot.x, 0.022, slot.z + 0.52, 1.05, 0.02, 0.08, area.color);
+        add(slot.x - 0.5, 0.022, slot.z, 0.08, 0.02, 1.05, area.color);
+        add(slot.x + 0.5, 0.022, slot.z, 0.08, 0.02, 1.05, area.color);
+      }
+    }
+
     return p;
   }, []);
 
@@ -290,6 +301,26 @@ export function WarehouseWorld({ splitActive = false }: { splitActive?: boolean 
         y={2.35}
         width={3.2}
       />
+      {[PRE_STORAGE.bloco, PRE_STORAGE.portaPaletes].map((area) => (
+        <group key={area.sector}>
+          <mesh
+            ref={freezeStaticTransform}
+            rotation-x={-Math.PI / 2}
+            position={[area.x, 0.015, area.z]}
+          >
+            <planeGeometry args={[area.padW, area.padD]} />
+            <meshStandardMaterial color={area.color} transparent opacity={0.16} />
+          </mesh>
+          <WorldSign
+            text={area.label}
+            color={area.color}
+            x={area.x}
+            z={area.z}
+            y={2.35}
+            width={3.4}
+          />
+        </group>
+      ))}
       <DistributionTerminalView splitActive={splitActive} />
       <AgvMagneticTrack />
       <AgvControl splitActive={splitActive} />

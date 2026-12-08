@@ -25,11 +25,11 @@ const TIPS: readonly [string, string][] = [
   ["Comece pela Rota 1", "A Via Bloco tem risco baixo e garante fluxo estável no início."],
   [
     "Suba ao nível 2 cedo",
-    "Dobra a capacidade por viagem e acelera o esvaziamento do Recebimento.",
+    "Dobra a capacidade para 2 paletes por viagem (5,0 m/s) até a pré-armazenagem.",
   ],
   [
-    "Nível 3 rende nos pedidos",
-    "O AGV 2 abastece o Embarque do Terminal (4 vagas) com FEFO, corte de tempo e bônus.",
+    "Esvazie a pré-armazenagem",
+    "Cada setor tem 3 vagas na entrada; se encherem, o AGV espera você armazenar para continuar.",
   ],
   [
     "Dê passagem aos corredores",
@@ -105,8 +105,8 @@ export function AgvHelpPanel({ agvLevel, unlocked, onClose }: AgvHelpPanelProps)
                   <Bot className="h-4 w-4" /> O que é a frota AGV
                 </h3>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Frota de robôs autônomos comprada na Oficina Kaizen que armazena paletes sozinha
-                  na Fase 2. Liberação ao conquistar{" "}
+                  Frota de robôs autônomos comprada na Oficina Kaizen que transporta paletes do
+                  Recebimento à pré-armazenagem na Fase 2. Liberação ao conquistar{" "}
                   <strong className="text-foreground">3 estrelas na Fase 1</strong>.
                 </p>
               </section>
@@ -171,12 +171,12 @@ export function AgvHelpPanel({ agvLevel, unlocked, onClose }: AgvHelpPanelProps)
             <section className="mt-5 grid gap-3 border-t border-border pt-4 sm:grid-cols-2">
               <div className="rounded-md bg-background/60 p-4">
                 <h3 className="font-display text-lg font-black uppercase text-primary">
-                  AGV 1 · Armazenagem automática
+                  AGV 1 · Transporte à pré-armazenagem
                 </h3>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Leva paletes do Recebimento ao setor de armazenagem. Cada palete novo armazenado
-                  rende <strong className="text-foreground">+8 coins</strong> (× multiplicador da
-                  fase) e <strong className="text-foreground">+25 pontos</strong>.
+                  Leva paletes do Recebimento até a pré-armazenagem (3 vagas na entrada de Bloco e
+                  Porta-paletes), sem pontuar. Só o jogador conclui a armazenagem na vaga certa para
+                  ganhar pontos, coins e cooperação (+30).
                 </p>
               </div>
               <div className="rounded-md bg-background/60 p-4">
@@ -184,8 +184,8 @@ export function AgvHelpPanel({ agvLevel, unlocked, onClose }: AgvHelpPanelProps)
                   AGV 2 (só nível 3) · Embarque do Terminal
                 </h3>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Leva paletes armazenados ao Embarque do Terminal (4 vagas), priorizando pedidos
-                  ativos e FEFO. Cada palete pronto ali dá{" "}
+                  Leva paletes já armazenados ao Embarque do Terminal (4 vagas), priorizando pedidos
+                  ativos e FEFO, sem pontos de armazenagem. Ao expedir dali dá{" "}
                   <strong className="text-foreground">−2 s de trânsito</strong> (mínimo 3 s) e{" "}
                   <strong className="text-foreground">+2 coins</strong>.
                 </p>

@@ -188,8 +188,9 @@ export function HowTo() {
               </table>
               <p className="mt-3 text-sm text-muted-foreground">
                 Operar só funciona de mãos vazias. Item leve? Arremesse por cima da divisória — um
-                colega de mãos vazias pega no ar. Na Fase 2, segure Dash (<b>Shift</b>/<b>Q</b>,{" "}
-                <b>J</b> ou <b>B</b>/<b>RB</b>) a pé para correr com fôlego. Esc pausa.
+                colega de mãos vazias pega no ar. Na Fase 2, segure Correr (<b>Shift Esq</b>/
+                <b>Q</b> no J1, <b>Numpad 3</b>/<b>Shift Dir</b>/<b>J</b> no J2 ou <b>B</b>/
+                <b>RB</b>) a pé e, com 2 jogadores no mesmo teclado, o J2 assume o mouse. Esc pausa.
               </p>
             </div>
           </div>

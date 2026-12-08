@@ -10,6 +10,7 @@ import {
   DIFFICULTY_MODE_DESCRIPTIONS,
   DIFFICULTY_MODE_LABELS,
 } from "../sim/difficulty";
+import { scaleThresholds } from "../sim/scoring";
 import { useUI } from "../store";
 
 export function MenuSystems() {
@@ -44,6 +45,7 @@ export function MenuSystems() {
           const Icon = icons[i] ?? Boxes;
           const locked = !ui.testMode && i + 1 > ui.progress.unlocked;
           const trained = ui.trainedLevels[i];
+          const [s1, s2, s3] = scaleThresholds(level.stars, ui.players, ui.progress.difficultyMode);
           return (
             <div
               key={level.id}
@@ -66,7 +68,10 @@ export function MenuSystems() {
                     ? "Conclua a fase anterior"
                     : `${level.logistics?.coinMultiplier ?? 1}× coins · ${level.name}`}
                 </span>
-                <span className="mt-1 text-xs font-semibold text-primary">
+                <span className="tabular mt-1 text-[11px] font-semibold text-muted-foreground">
+                  Metas: ★ {s1} · ★★ {s2} · ★★★ {s3}
+                </span>
+                <span className="mt-0.5 text-xs font-semibold text-primary">
                   Melhor: {formatStars(ui.progress.bestStars[i] ?? 0)}
                 </span>
               </button>

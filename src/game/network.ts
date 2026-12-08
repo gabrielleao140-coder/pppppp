@@ -1373,7 +1373,7 @@ function buildSlowSnapshot(game: Game): SlowSnapshotMsg | null {
       const hSig = cg.holder ? `${cg.holder.type}:${cg.holder.id}` : "null";
       const posStatic =
         cg.holder || cg.status === "em_transito" ? "" : `${r2(cg.x)},${r2(cg.y)},${r2(cg.z)}`;
-      const sig = `${cg.modal}:${cg.product}:${cg.size}:${cg.status}:${hSig}:${cg.slot}:${cg.stagingSlot ?? -1}:${cg.storedOnce ? 1 : 0}:${posStatic}`;
+      const sig = `${cg.modal}:${cg.product}:${cg.size}:${cg.status}:${hSig}:${cg.slot}:${cg.preStorageSector ?? ""}:${cg.preStorageSlot ?? -1}:${cg.stagingSlot ?? -1}:${cg.storedOnce ? 1 : 0}:${posStatic}`;
       if (c.cargoSigs.get(cg.id) !== sig) {
         c.cargoSigs.set(cg.id, sig);
         cgDiff.push({
@@ -1384,6 +1384,8 @@ function buildSlowSnapshot(game: Game): SlowSnapshotMsg | null {
           status: cg.status,
           holder: cg.holder ? { ...cg.holder } : null,
           slot: cg.slot,
+          ...(cg.preStorageSector !== undefined ? { preStorageSector: cg.preStorageSector } : {}),
+          ...(cg.preStorageSlot !== undefined ? { preStorageSlot: cg.preStorageSlot } : {}),
           ...(cg.stagingSlot !== undefined ? { stagingSlot: cg.stagingSlot } : {}),
           storedOnce: cg.storedOnce,
           x: r3(cg.x),
@@ -1825,6 +1827,8 @@ function applySlowSnapshot(game: Game, msg: SlowSnapshotMsg) {
             status: cg.status,
             holder: cg.holder,
             slot: cg.slot,
+            ...(cg.preStorageSector !== undefined ? { preStorageSector: cg.preStorageSector } : {}),
+            preStorageSlot: cg.preStorageSlot ?? -1,
             stagingSlot: cg.stagingSlot ?? -1,
             storedOnce: cg.storedOnce,
             cooldown: 0,
@@ -1839,6 +1843,8 @@ function applySlowSnapshot(game: Game, msg: SlowSnapshotMsg) {
           existing.status = cg.status;
           existing.holder = cg.holder;
           existing.slot = cg.slot;
+          existing.preStorageSector = cg.preStorageSector;
+          if (cg.preStorageSlot !== undefined) existing.preStorageSlot = cg.preStorageSlot;
           if (cg.stagingSlot !== undefined) existing.stagingSlot = cg.stagingSlot;
           existing.storedOnce = cg.storedOnce;
           existing.deadline = cg.deadline;

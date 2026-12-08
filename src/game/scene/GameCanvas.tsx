@@ -478,14 +478,9 @@ function CameraRig({ game }: { game: Game }) {
       const driverIdx =
         !online && game.logistics.forklift.driver >= 0 ? game.logistics.forklift.driver : focusIdx;
       const drvLook = runtime.playerLooks[driverIdx];
-      const lookX =
-        driverIdx === focusIdx || driverIdx === 0 ? runtime.lookX : drvLook?.x || runtime.lookX;
-      const lookY =
-        driverIdx === focusIdx || driverIdx === 0 ? runtime.lookY : drvLook?.y || runtime.lookY;
-      const lookReset =
-        driverIdx === focusIdx || driverIdx === 0
-          ? runtime.lookReset
-          : Boolean(runtime.playerLookResets[driverIdx] || runtime.lookReset);
+      const lookX = online ? runtime.lookX : (drvLook?.x ?? 0);
+      const lookY = online ? runtime.lookY : (drvLook?.y ?? 0);
+      const lookReset = online ? runtime.lookReset : Boolean(runtime.playerLookResets[driverIdx]);
       updateWarehouseCamera(
         cam,
         warehouseCam.current,
@@ -650,7 +645,13 @@ function Stepper({ game }: { game: Game }) {
       return;
     }
     const dt = Math.min(delta, 0.05);
-    const inputs = readInputs(game.players.length);
+    const onlineRole = ui.onlineRole;
+    const inputs = readInputs(game.players.length, {
+      singleLocalPlayer: onlineRole !== null,
+      warehouseMode: game.level.mode === "warehouse",
+      terminalUsers:
+        game.level.mode === "warehouse" ? game.logistics.delivery.terminalUsers : undefined,
+    });
     runtime.lookX = inputs[0]?.lookX ?? 0;
     runtime.lookY = inputs[0]?.lookY ?? 0;
     runtime.lookReset = Boolean(inputs[0]?.lookReset);
@@ -663,7 +664,6 @@ function Stepper({ game }: { game: Game }) {
       }
       runtime.playerLookResets[i] = Boolean(inp?.lookReset);
     }
-    const onlineRole = ui.onlineRole;
     const splitActive = isSplitScreenActive(
       game.level.mode,
       game.players.length,
@@ -678,10 +678,13 @@ function Stepper({ game }: { game: Game }) {
         }
       }
     } else {
+      const driver = game.logistics.forklift.driver;
       const localToggle =
         onlineRole !== null
           ? Boolean(inputs[0]?.cameraToggle)
-          : inputs.some((inp) => inp.cameraToggle);
+          : driver >= 0
+            ? Boolean(inputs[driver]?.cameraToggle)
+            : Boolean(inputs[0]?.cameraToggle);
       const viewingForklift =
         game.level.mode === "warehouse" &&
         (onlineRole !== null
@@ -697,11 +700,18 @@ function Stepper({ game }: { game: Game }) {
     if (game.agvTutorial?.done && !ui.progress.agvTutorialSeen) {
       ui.markAgvTutorialSeen();
     }
+    const twoPlayerSplitWarehouse =
+      onlineRole === null &&
+      splitActive &&
+      game.level.mode === "warehouse" &&
+      game.players.length === 2;
     const localTerminalOpen =
       game.level.mode === "warehouse" &&
       (onlineRole !== null
         ? Boolean(game.logistics.delivery.terminalUsers[ui.viewPlayer])
-        : game.logistics.delivery.terminalUsers.some(Boolean));
+        : twoPlayerSplitWarehouse
+          ? Boolean(game.logistics.delivery.terminalUsers[1])
+          : game.logistics.delivery.terminalUsers.some(Boolean));
     if (localTerminalOpen && document.pointerLockElement) {
       document.exitPointerLock();
     }
@@ -1387,16 +1397,29 @@ export function GameCanvas({ game }: { game: Game }) {
     <div
       ref={wrapper}
       className="absolute inset-0 isolate z-0"
+      onContextMenu={(event) => {
+        if (game.level.mode === "warehouse" && event.target instanceof HTMLCanvasElement) {
+          event.preventDefault();
+        }
+      }}
       onClick={(event) => {
         const ui = useUI.getState();
+        const twoPlayerSplitWarehouse =
+          ui.onlineRole === null &&
+          splitActive &&
+          game.level.mode === "warehouse" &&
+          game.players.length === 2;
         const localTerminalOpen =
           ui.onlineRole !== null
             ? Boolean(game.logistics.delivery.terminalUsers[ui.viewPlayer])
-            : game.logistics.delivery.terminalUsers.some(Boolean);
+            : twoPlayerSplitWarehouse
+              ? Boolean(game.logistics.delivery.terminalUsers[1])
+              : game.logistics.delivery.terminalUsers.some(Boolean);
         if (
           game.level.mode === "warehouse" &&
           event.target instanceof HTMLCanvasElement &&
           !ui.paused &&
+          !ui.tutorial &&
           !localTerminalOpen
         )
           void event.target.requestPointerLock();

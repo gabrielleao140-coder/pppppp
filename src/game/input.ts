@@ -49,7 +49,7 @@ export const BINDINGS: KeyBinding[] = [
     lookRight: ["Period"],
     lookUp: ["KeyI"],
     lookDown: ["KeyM"],
-    lookReset: ["KeyN"],
+    lookReset: ["KeyN", "Numpad0"],
     pick: ["KeyK", "Numpad1", "Enter"],
     interact: ["KeyL", "Numpad2"],
     dash: ["KeyJ", "Numpad3", "ShiftRight"],
@@ -58,7 +58,14 @@ export const BINDINGS: KeyBinding[] = [
   },
 ];
 
+export interface ReadInputsOptions {
+  singleLocalPlayer?: boolean;
+  warehouseMode?: boolean;
+  terminalUsers?: readonly boolean[];
+}
+
 const contextKeys = ["KeyE", "Enter"];
+const cameraToggleKeys = ["KeyC", "Numpad7"];
 const MODAL_SHORTCUT_KEYS: Record<string, TransportModal> = {
   Digit1: "rodoviario",
   Digit2: "ferroviario",
@@ -66,6 +73,7 @@ const MODAL_SHORTCUT_KEYS: Record<string, TransportModal> = {
   Digit4: "maritimo",
 };
 const PREVENT = new Set(["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
+const WHEEL_FORK_PULSE_MS = 140;
 
 const held = new Set<string>();
 const pressed = new Set<string>();
@@ -74,6 +82,12 @@ const queuedTerminalClose = new Set<number>();
 const queuedTerminalDispatch = new Map<number, TerminalDispatchRequest>();
 let mouseX = 0;
 let mouseY = 0;
+let mousePickPressed = false;
+let mouseInteractHeld = false;
+let mouseInteractPressed = false;
+let mouseLookResetPressed = false;
+let wheelForkUpUntil = 0;
+let wheelForkDownUntil = 0;
 
 export function requestModalSelect(modal: TransportModal) {
   queuedModalSelect = modal;
@@ -99,6 +113,15 @@ export function modalFromKeys(p: Set<string>): TransportModal | undefined {
   return undefined;
 }
 
+function resetMouseActions() {
+  mousePickPressed = false;
+  mouseInteractHeld = false;
+  mouseInteractPressed = false;
+  mouseLookResetPressed = false;
+  wheelForkUpUntil = 0;
+  wheelForkDownUntil = 0;
+}
+
 export function attachKeyboard(): () => void {
   let dragging = false;
   const down = (e: KeyboardEvent) => {
@@ -115,17 +138,45 @@ export function attachKeyboard(): () => void {
   const blur = () => {
     held.clear();
     dragging = false;
+    resetMouseActions();
   };
   const mousedown = (e: MouseEvent) => {
     if (e.button === 0 && e.target instanceof HTMLCanvasElement) dragging = true;
+    // Com pointer lock, o primeiro clique no canvas apenas trava o ponteiro e não dispara ações.
+    if (!document.pointerLockElement) return;
+    if (e.button === 0) {
+      mousePickPressed = true;
+    } else if (e.button === 2) {
+      mouseInteractHeld = true;
+      mouseInteractPressed = true;
+    } else if (e.button === 1) {
+      e.preventDefault();
+      mouseLookResetPressed = true;
+    }
   };
-  const mouseup = () => {
-    dragging = false;
+  const mouseup = (e: MouseEvent) => {
+    if (e.button === 0) dragging = false;
+    if (e.button === 2) mouseInteractHeld = false;
   };
   const mouse = (e: MouseEvent) => {
     if (!document.pointerLockElement && !(dragging && (e.buttons & 1) !== 0)) return;
     mouseX += e.movementX;
     mouseY += e.movementY;
+  };
+  const wheel = (e: WheelEvent) => {
+    if (!document.pointerLockElement && !(e.target instanceof HTMLCanvasElement)) return;
+    if (e.deltaY === 0) return;
+    const now = typeof performance !== "undefined" ? performance.now() : 0;
+    if (e.deltaY < 0) {
+      wheelForkUpUntil = now + WHEEL_FORK_PULSE_MS;
+      wheelForkDownUntil = 0;
+    } else {
+      wheelForkDownUntil = now + WHEEL_FORK_PULSE_MS;
+      wheelForkUpUntil = 0;
+    }
+  };
+  const pointerLockChange = () => {
+    if (!document.pointerLockElement) resetMouseActions();
   };
   window.addEventListener("keydown", down);
   window.addEventListener("keyup", up);
@@ -133,6 +184,8 @@ export function attachKeyboard(): () => void {
   window.addEventListener("mousedown", mousedown);
   window.addEventListener("mouseup", mouseup);
   window.addEventListener("mousemove", mouse);
+  window.addEventListener("wheel", wheel, { passive: true });
+  document.addEventListener("pointerlockchange", pointerLockChange);
   return () => {
     window.removeEventListener("keydown", down);
     window.removeEventListener("keyup", up);
@@ -140,6 +193,8 @@ export function attachKeyboard(): () => void {
     window.removeEventListener("mousedown", mousedown);
     window.removeEventListener("mouseup", mouseup);
     window.removeEventListener("mousemove", mouse);
+    window.removeEventListener("wheel", wheel);
+    document.removeEventListener("pointerlockchange", pointerLockChange);
   };
 }
 
@@ -237,26 +292,45 @@ export function connectedPads(): number {
   return Array.from(navigator.getGamepads()).filter(Boolean).length;
 }
 
-/** Player 1: WASD (+ arrows when solo) + pad 1. Player 2: arrows + pad 2. Players 3–4: pads 3–4. */
-export function readInputs(playerCount: number): PlayerInput[] {
+/**
+ * Player 1: WASD (+ arrows when solo/online) + pad 1.
+ * Player 2 (2P local): arrows + numpad + mouse (warehouse) + pad 2.
+ * Players 3–4: pads 3–4.
+ */
+export function readInputs(playerCount: number, options?: ReadInputsOptions): PlayerInput[] {
   const pads =
     typeof navigator !== "undefined" && navigator.getGamepads
       ? Array.from(navigator.getGamepads()).filter(Boolean)
       : [];
+  const singleLocal = Boolean(options?.singleLocalPlayer) || playerCount === 1;
+  const splitTwoPlayers = !singleLocal && playerCount === 2;
+  const allowMouseActions = splitTwoPlayers && options?.warehouseMode !== false;
   const out: PlayerInput[] = [];
   for (let i = 0; i < playerCount; i++) {
     const b = BINDINGS[i];
-    let inp = b
-      ? keyboardToInput(held, pressed, b)
-      : keyboardToInput(new Set(), new Set(), (BINDINGS[0] ?? BINDINGS[1]) as KeyBinding);
-    if (playerCount === 1)
+    let inp =
+      singleLocal && i > 0
+        ? keyboardToInput(new Set(), new Set(), BINDINGS[0]!)
+        : b
+          ? keyboardToInput(held, pressed, b)
+          : keyboardToInput(new Set(), new Set(), (BINDINGS[0] ?? BINDINGS[1]) as KeyBinding);
+    if (singleLocal && i === 0) {
       inp = merge(inp, keyboardToInput(held, pressed, (BINDINGS[1] ?? BINDINGS[0]) as KeyBinding));
+    }
     const pad = pads[i];
-    if (pad) inp = merge(inp, gamepadToInput(pad, pad.index));
+    if (pad && (!singleLocal || i === 0)) inp = merge(inp, gamepadToInput(pad, pad.index));
     const contextKey = contextKeys[i];
-    inp.contextPressed =
-      inp.contextPressed === true || Boolean(contextKey && pressed.has(contextKey));
-    inp.cameraToggle = inp.cameraToggle === true || (i === 0 && pressed.has("KeyC"));
+    const extraContext =
+      singleLocal && i === 0
+        ? contextKeys.some((k) => pressed.has(k))
+        : Boolean(contextKey && pressed.has(contextKey));
+    inp.contextPressed = inp.contextPressed === true || extraContext;
+    const camKey = cameraToggleKeys[i];
+    const extraCam =
+      singleLocal && i === 0
+        ? cameraToggleKeys.some((k) => pressed.has(k))
+        : Boolean(camKey && pressed.has(camKey));
+    inp.cameraToggle = inp.cameraToggle === true || extraCam;
     if (queuedTerminalClose.has(i)) inp.terminalClose = true;
     const queuedDispatch = queuedTerminalDispatch.get(i);
     if (queuedDispatch) inp.terminalDispatch = queuedDispatch;
@@ -266,13 +340,45 @@ export function readInputs(playerCount: number): PlayerInput[] {
   queuedModalSelect = undefined;
   queuedTerminalClose.clear();
   queuedTerminalDispatch.clear();
-  if (out[0]) {
-    out[0].lookX = (out[0].lookX ?? 0) + mouseX;
-    out[0].lookY = (out[0].lookY ?? 0) + mouseY;
-    if (modalSelect) out[0].modalSelect = modalSelect;
+
+  const mouseTargetIdx = splitTwoPlayers ? 1 : 0;
+  const mouseTarget = out[mouseTargetIdx];
+  if (mouseTarget) {
+    mouseTarget.lookX = (mouseTarget.lookX ?? 0) + mouseX;
+    mouseTarget.lookY = (mouseTarget.lookY ?? 0) + mouseY;
+    if (allowMouseActions) {
+      mouseTarget.pick = mouseTarget.pick || mousePickPressed;
+      mouseTarget.interact = mouseTarget.interact || mouseInteractHeld;
+      mouseTarget.interactPressed = mouseTarget.interactPressed || mouseInteractPressed;
+      mouseTarget.lookReset = Boolean(mouseTarget.lookReset || mouseLookResetPressed);
+      const now = typeof performance !== "undefined" ? performance.now() : 0;
+      if (wheelForkUpUntil > now) mouseTarget.forkUp = true;
+      if (wheelForkDownUntil > now) mouseTarget.forkDown = true;
+    }
   }
+
+  if (out[0] && modalSelect) out[0].modalSelect = modalSelect;
+
+  // No modo 2P local na Fase 2, confirmações do terminal (E no J1; L/Numpad2/Enter no J2)
+  // não devem fechar nem interagir fora enquanto o painel desse jogador estiver aberto.
+  if (splitTwoPlayers && options?.warehouseMode !== false && options?.terminalUsers) {
+    for (let i = 0; i < 2; i++) {
+      const inp = out[i];
+      if (!inp || !options.terminalUsers[i]) continue;
+      inp.interact = false;
+      inp.interactPressed = false;
+      inp.contextPressed = false;
+      inp.pick = false;
+      inp.dash = false;
+      inp.sprint = false;
+    }
+  }
+
   mouseX = 0;
   mouseY = 0;
+  mousePickPressed = false;
+  mouseInteractPressed = false;
+  mouseLookResetPressed = false;
   pressed.clear();
   return out;
 }
@@ -284,4 +390,5 @@ export function clearPressed() {
   queuedTerminalDispatch.clear();
   mouseX = 0;
   mouseY = 0;
+  resetMouseActions();
 }

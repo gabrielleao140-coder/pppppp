@@ -2,6 +2,7 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import { ArrowLeft, Play } from "lucide-react";
 import { T } from "@/game/sim/constants";
 import { LEVEL_1 } from "@/game/sim/level1";
+import { LEVEL_2 } from "@/game/sim/level2";
 import { PENALTY, PRODUCT_VALUE } from "@/game/sim/scoring";
 import { WORLDS } from "@/game/worlds";
 
@@ -357,6 +358,18 @@ function DesignDoc() {
               {(LEVEL_1.duration % 60).toString().padStart(2, "0")} de turno
             </div>
             {LEVEL_1.stars.map((s, i) => (
+              <div key={i} className="text-lg">
+                <span className="text-primary">{"★".repeat(i + 1)}</span>{" "}
+                <span className="tabular">{s}+</span>
+              </div>
+            ))}
+          </div>
+          <div className="plate flex flex-wrap items-center gap-6 rounded-md p-4">
+            <div className="font-display text-2xl font-black uppercase">
+              Fase 1-2 · {Math.floor(LEVEL_2.duration / 60)}:
+              {(LEVEL_2.duration % 60).toString().padStart(2, "0")} de turno
+            </div>
+            {LEVEL_2.stars.map((s, i) => (
               <div key={i} className="text-lg">
                 <span className="text-primary">{"★".repeat(i + 1)}</span>{" "}
                 <span className="tabular">{s}+</span>

@@ -173,6 +173,54 @@ export const TERMINAL_STAGING = {
   ],
 } as const;
 
+export type PreStorageSector = "bloco" | "portaPaletes";
+
+export const PRE_STORAGE: Record<
+  PreStorageSector,
+  {
+    sector: PreStorageSector;
+    label: string;
+    color: string;
+    x: number;
+    z: number;
+    padW: number;
+    padD: number;
+    capacity: number;
+    slots: readonly { x: number; z: number }[];
+  }
+> = {
+  bloco: {
+    sector: "bloco",
+    label: "PRÉ-ARMAZENAGEM · BLOCO",
+    color: "#38bdf8",
+    x: 13.4,
+    z: 12.6,
+    padW: 4.5,
+    padD: 1.65,
+    capacity: 3,
+    slots: [
+      { x: 12.0, z: 12.6 },
+      { x: 13.4, z: 12.6 },
+      { x: 14.8, z: 12.6 },
+    ],
+  },
+  portaPaletes: {
+    sector: "portaPaletes",
+    label: "PRÉ-ARMAZENAGEM · RACKS",
+    color: "#38bdf8",
+    x: 26.2,
+    z: 9.0,
+    padW: 1.65,
+    padD: 4.9,
+    capacity: 3,
+    slots: [
+      { x: 26.2, z: 7.4 },
+      { x: 26.2, z: 9.0 },
+      { x: 26.2, z: 10.6 },
+    ],
+  },
+} as const;
+
 export interface ModalStationDef {
   modal: TransportModal;
   x: number;

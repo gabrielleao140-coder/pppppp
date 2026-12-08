@@ -138,6 +138,8 @@ export interface WireCargoDiff {
   status: LogisticsCargo["status"];
   holder: LogisticsCargo["holder"];
   slot: number;
+  preStorageSector?: LogisticsCargo["preStorageSector"];
+  preStorageSlot?: number;
   stagingSlot?: number;
   storedOnce: boolean;
   x: number;

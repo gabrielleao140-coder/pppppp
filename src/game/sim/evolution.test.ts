@@ -37,6 +37,7 @@ import {
   HALL,
   HALL_WALL,
   MODAL_STATIONS,
+  PRE_STORAGE,
   TERMINAL_POINT,
   TERMINAL_STAGING,
   WORLD_HEIGHT,
@@ -339,46 +340,52 @@ describe("Turno Caótico", () => {
     expect(g.logistics.workers[2]?.yaw).toBeCloseTo(0.2);
     expect(g.logistics.workers[3]?.pitch).toBeCloseTo(0.1);
   });
-  it("AGV coleta sozinho no Recebimento e armazena cada produto no setor correto pela regra da Fase 2", () => {
+  it("AGV transporta do Recebimento à pré-armazenagem do setor sem armazenar em estoque nem pontuar", () => {
     const g = createGame(LEVEL_2, 1, 77);
     configureFleet(g, 1);
-    // Afasta jogador e equipamentos para fora do caminho
     const p = g.players[0];
     if (p) p.pos = { x: 4, z: 26 };
-    // Rota 0 (Via Bloco): armazena no Bloco respeitando produto (A/B/C) e LIFO
-    const initialStored = g.logistics.cargo.filter((c) => c.storedOnce && c.slot >= 0).length;
-    for (let i = 0; i < 500; i++) stepWarehouseRun(g, 0.05);
-    const storedCargos = g.logistics.cargo.filter((c) => c.storedOnce && c.slot >= 0);
-    expect(g.logistics.stored).toBeGreaterThanOrEqual(2);
-    expect(g.logistics.stored).toBe(storedCargos.length - initialStored);
-    for (const c of storedCargos) {
-      const slot = g.logistics.slots[c.slot];
-      expect(slot).toBeDefined();
-      expect(slot?.product).toBe(c.product);
-      expect(slot?.kind).toBe("bloco");
-      expect(slot?.level).toBe(0);
-      expect(slot?.cargo).toBe(c.id);
-    }
-    expect(g.extra.coins).toBeGreaterThan(0);
 
-    // Rota 1 (Via Corredor 1): armazena no Porta-paletes no corredor da cor do produto
-    const gRack = createGame(LEVEL_2, 1, 77);
-    const initialRackIds = new Set(
-      gRack.logistics.cargo.filter((c) => c.storedOnce && c.slot >= 0).map((c) => c.id),
+    // Rota 0 (Via Bloco): entrega apenas nas 3 vagas da pré-armazenagem do Bloco, sem pontuar.
+    for (let i = 0; i < 500; i++) stepWarehouseRun(g, 0.05);
+    const blocoPre = g.logistics.cargo.filter(
+      (c) => c.status === "pre_armazenagem" && c.preStorageSector === "bloco",
     );
+    expect(blocoPre).toHaveLength(PRE_STORAGE.bloco.capacity);
+    for (const c of blocoPre) {
+      expect(c.slot).toBe(-1);
+      expect(c.storedOnce).toBe(false);
+      expect(c.preStorageSlot).toBeGreaterThanOrEqual(0);
+      expect(c.preStorageSlot).toBeLessThan(PRE_STORAGE.bloco.capacity);
+      const slotPos = PRE_STORAGE.bloco.slots[c.preStorageSlot!]!;
+      expect(c.x).toBeCloseTo(slotPos.x, 2);
+      expect(c.z).toBeCloseTo(slotPos.z, 2);
+    }
+    expect(g.logistics.stored).toBe(0);
+    expect(g.score).toBe(0);
+    expect(g.extra.coins).toBe(0);
+    expect(g.stats.delivered).toBe(0);
+
+    // Rota 1 (Via Corredor 1): entrega na pré-armazenagem do Porta-paletes, também sem pontuar.
+    const gRack = createGame(LEVEL_2, 1, 77);
     configureFleet(gRack, 1);
     setAgvRoute(gRack, 1);
     if (gRack.players[0]) gRack.players[0].pos = { x: 4, z: 26 };
-    for (let i = 0; i < 600; i++) stepWarehouseRun(gRack, 0.05);
-    const rackStored = gRack.logistics.cargo.filter(
-      (c) => c.storedOnce && c.slot >= 0 && !initialRackIds.has(c.id),
+    for (let i = 0; i < 850; i++) stepWarehouseRun(gRack, 0.05);
+    const rackPre = gRack.logistics.cargo.filter(
+      (c) => c.status === "pre_armazenagem" && c.preStorageSector === "portaPaletes",
     );
-    expect(rackStored.length).toBeGreaterThanOrEqual(2);
-    for (const c of rackStored) {
-      const slot = gRack.logistics.slots[c.slot];
-      expect(slot?.kind).toBe("portaPaletes");
-      expect(slot?.product).toBe(c.product);
+    expect(rackPre).toHaveLength(PRE_STORAGE.portaPaletes.capacity);
+    for (const c of rackPre) {
+      expect(c.slot).toBe(-1);
+      expect(c.storedOnce).toBe(false);
+      const slotPos = PRE_STORAGE.portaPaletes.slots[c.preStorageSlot!]!;
+      expect(c.x).toBeCloseTo(slotPos.x, 2);
+      expect(c.z).toBeCloseTo(slotPos.z, 2);
     }
+    expect(gRack.logistics.stored).toBe(0);
+    expect(gRack.score).toBe(0);
+    expect(gRack.extra.coins).toBe(0);
   });
   it("rotas magnéticas permanecem nas áreas demarcadas (ZONES) e evoluem eficiência nos níveis 1, 2 e 3", () => {
     expect(AGV_ROUTE_OPTIONS).toHaveLength(3);
@@ -399,9 +406,14 @@ describe("Turno Caótico", () => {
       return vertical1 || vertical2 || central;
     };
     for (const route of AGV_ROUTE_OPTIONS) {
-      const pathToRack = buildMagneticPath(route.pickup, { x: 34, z: 9 }, route);
+      const pathToBlocoPre = buildMagneticPath(route.pickup, PRE_STORAGE.bloco.slots[0]!, route);
+      const pathToRackPre = buildMagneticPath(
+        route.pickup,
+        PRE_STORAGE.portaPaletes.slots[0]!,
+        route,
+      );
       const pathToStage = buildMagneticPath({ x: 34, z: 9 }, TERMINAL_STAGING.slots[0]!, route);
-      for (const pt of [...route.floorPath, ...pathToRack, ...pathToStage]) {
+      for (const pt of [...route.floorPath, ...pathToBlocoPre, ...pathToRackPre, ...pathToStage]) {
         expect(inAnyZoneOrCorridor(pt.x, pt.z)).toBe(true);
       }
     }
@@ -412,11 +424,21 @@ describe("Turno Caótico", () => {
       if (g.players[0]) g.players[0].pos = { x: 4, z: 24 };
       g.logistics.forklift.x = 15;
       g.logistics.forklift.z = 22;
-      for (let i = 0; i < 800; i++) stepWarehouseRun(g, 0.05); // 40 s
+      let fillSeconds = Infinity;
+      for (let i = 0; i < 800; i++) {
+        stepWarehouseRun(g, 0.05); // até 40 s
+        if (
+          fillSeconds === Infinity &&
+          g.logistics.cargo.filter((c) => c.status === "pre_armazenagem").length >= 3
+        ) {
+          fillSeconds = (i + 1) * 0.05;
+        }
+      }
       const staged = g.logistics.cargo.filter((c) => c.status === "embarque");
       return {
         g,
         stored: g.logistics.stored,
+        fillSeconds,
         stagedCount: staged.length,
         firstStagedProduct: staged[0]?.product,
       };
@@ -424,9 +446,13 @@ describe("Turno Caótico", () => {
     const lv1 = runLevel(1);
     const lv2 = runLevel(2);
     const lv3 = runLevel(3);
-    expect(lv1.stored).toBeGreaterThanOrEqual(3);
-    expect(lv2.stored).toBeGreaterThan(lv1.stored);
-    // Nível 3: AGV 2 prepara paletes no embarque do Terminal (TERMINAL_STAGING)
+    expect(lv1.stored).toBe(0);
+    expect(lv2.stored).toBe(0);
+    expect(lv3.stored).toBe(0);
+    expect(lv1.fillSeconds).toBeLessThan(40);
+    // Nível 2 (5,0 m/s e 2 paletes por viagem) abastece a pré-armazenagem mais rápido que o Nível 1
+    expect(lv2.fillSeconds).toBeLessThan(lv1.fillSeconds);
+    // Nível 3: AGV 2 prepara paletes já armazenados no embarque do Terminal (TERMINAL_STAGING)
     expect(lv3.stagedCount).toBeGreaterThan(0);
     expect(lv3.firstStagedProduct).toBeDefined();
     // Expedir palete preparado pelo AGV 2 concede bônus em coins e velocidade
@@ -869,7 +895,7 @@ describe("Turno Caótico", () => {
     expect(g.stats.delivered).toBeGreaterThanOrEqual(meta);
     expect(s.expedited).toBeGreaterThanOrEqual(meta);
     expect(evolutionSummary(g).completed).toBe(true);
-    expect(g.score).toBeGreaterThanOrEqual(LEVEL_2.stars[0]);
+    expect(g.score).toBeGreaterThanOrEqual(250);
   });
 
   it("melhorias Kaizen aplicam bônus numéricos reais em estações, quadro, carga pesada e doca", () => {

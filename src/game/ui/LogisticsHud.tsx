@@ -74,16 +74,26 @@ export function LogisticsHud() {
   const reduced = useUI((s) => s.progress.reduced);
   const trainingMode = useUI((s) => s.trainingMode || Boolean(s.hud.tutorial));
   const onlineRole = useUI((s) => s.onlineRole);
+  const players = useUI((s) => s.players);
   const viewPlayer = useUI((s) => s.viewPlayer);
+  const names = useUI((s) => s.onlineRun?.config.names ?? s.progress.names);
   if (!hud || hud.splitActive) return null;
 
+  const twoPlayerLocal = onlineRole === null && players === 2;
   const comboMult = expeditionComboMultiplier(hud.expeditionCombo);
   const truck = hud.supplierTruck;
   const flash = hud.flashObjective;
   const selectedModal: TransportModal = hud.selectedModal ?? "rodoviario";
   const activeShipments = hud.activeShipments ?? [];
   const focusPlayer = onlineRole !== null ? viewPlayer : 0;
-  const terminalOpen = Boolean(hud.terminalUsers[focusPlayer]);
+  const activeTerminalPlayer =
+    onlineRole !== null
+      ? hud.terminalUsers[viewPlayer]
+        ? viewPlayer
+        : -1
+      : hud.terminalUsers.findIndex(Boolean);
+  const terminalOpen = activeTerminalPlayer >= 0;
+  const terminalPlayer = activeTerminalPlayer >= 0 ? activeTerminalPlayer : focusPlayer;
   const totalStock =
     hud.stockSummary.lanterna.total +
     hud.stockSummary.radio.total +
@@ -91,12 +101,12 @@ export function LogisticsHud() {
 
   const handleCloseTerminal = () => {
     if (onlineRole === "guest") sendTerminalClose();
-    else requestTerminalClose(focusPlayer);
+    else requestTerminalClose(terminalPlayer);
   };
 
   const handleDispatch = (product: ProductKind, quantity: number, modal: TransportModal) => {
     if (onlineRole === "guest") sendTerminalDispatch(product, quantity, modal);
-    else requestTerminalDispatch(focusPlayer, product, quantity, modal);
+    else requestTerminalDispatch(terminalPlayer, product, quantity, modal);
   };
 
   return (
@@ -187,14 +197,17 @@ export function LogisticsHud() {
               </span>
               {hud.forkHeight !== null && (
                 <span className="flex items-center gap-1 text-[11px] text-foreground">
-                  <Eye className="h-3 w-3" /> {forkliftCabin ? "Cabine" : "3ª pessoa"} · C
+                  <Eye className="h-3 w-3" /> {forkliftCabin ? "Cabine" : "3ª pessoa"} ·{" "}
+                  {twoPlayerLocal ? "C / Numpad7" : "C"}
                 </span>
               )}
             </div>
           )}
           {hud.forkHeight !== null && (
             <div className="mt-1 text-[10px] text-muted-foreground">
-              Câmera livre: Mouse / Z-X-T-G · V centraliza
+              {twoPlayerLocal
+                ? "Câmera: J1 Z-X-T-G · V | J2 Mouse/, . I M · Numpad0"
+                : "Câmera livre: Mouse / Z-X-T-G · V centraliza"}
             </div>
           )}
           {hud.jackProduct && (
@@ -452,7 +465,9 @@ export function LogisticsHud() {
       {/* Painel do Terminal de Distribuição */}
       {terminalOpen && (
         <DistributionTerminal
-          player={focusPlayer}
+          player={terminalPlayer}
+          playerName={twoPlayerLocal ? names[terminalPlayer] : undefined}
+          twoPlayerLocal={twoPlayerLocal}
           stockSummary={hud.stockSummary}
           orders={hud.warehouseOrders}
           activeShipments={activeShipments}

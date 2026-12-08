@@ -30,6 +30,7 @@ import {
   ZONES,
   interactionKey,
   pickKey,
+  type PreStorageSector,
   type WarehouseSlotDef,
 } from "./warehouseWorld";
 import { T } from "./constants";
@@ -135,9 +136,18 @@ export interface LogisticsCargo {
   modal: TransportModal;
   product: ProductKind;
   size: "caixa" | "palete";
-  status: "recebimento" | "carregado" | "armazenado" | "embarque" | "em_transito" | "expedido";
+  status:
+    | "recebimento"
+    | "pre_armazenagem"
+    | "carregado"
+    | "armazenado"
+    | "embarque"
+    | "em_transito"
+    | "expedido";
   holder: Holder;
   slot: number;
+  preStorageSector?: PreStorageSector;
+  preStorageSlot?: number;
   stagingSlot?: number;
   storedOnce: boolean;
   cooldown: number;
@@ -244,6 +254,7 @@ function newCargo(
     status: "recebimento",
     holder: null,
     slot: -1,
+    preStorageSlot: -1,
     stagingSlot: -1,
     storedOnce: false,
     cooldown: 0,
@@ -568,6 +579,8 @@ function attach(s: LogisticsState, cargo: LogisticsCargo, holder: Exclude<Holder
     if (slot) slot.cargo = -1;
   }
   cargo.slot = -1;
+  cargo.preStorageSlot = -1;
+  delete cargo.preStorageSector;
   cargo.holder = holder;
   cargo.status = "carregado";
   cargo.cooldown = 0.75;
@@ -1129,6 +1142,8 @@ function commitStore(
 
   detach(s, cargo);
   cargo.slot = slotIdx;
+  cargo.preStorageSlot = -1;
+  delete cargo.preStorageSector;
   slot.cargo = cargo.id;
   slot.stagedBy = worker;
   cargo.x = slot.x;
@@ -1221,6 +1236,8 @@ function dropWarehousePallet(
   }
   detach(s, cargo);
   cargo.slot = -1;
+  cargo.preStorageSlot = -1;
+  delete cargo.preStorageSector;
   cargo.status = cargo.storedOnce ? "armazenado" : "recebimento";
   cargo.x = fx;
   cargo.z = fz;
@@ -2436,7 +2453,9 @@ export function logisticsHints(
       const base =
         keyIdx === 0
           ? `W/S acelera/ré · A/D gira · R/F garfo · ${pKey} pega/solta · E sair`
-          : `Setas dirigem · ]/[ garfo · ${pKey} pega/solta · L sair`;
+          : g.players.length === 2 && !localControls
+            ? `Setas dirigem · Mouse olha · Roda/Numpad8-5 garfo · Esq/Numpad1 pega · Numpad2/L sair`
+            : `Setas dirigem · ]/[ garfo · ${pKey} pega/solta · L sair`;
       if (prompt) {
         return {
           player: p.id,

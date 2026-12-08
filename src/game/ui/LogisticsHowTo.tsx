@@ -21,11 +21,11 @@ const CONTENT = [
       ],
       [
         "3 · Cooperação no Nível 2",
-        "A paleteira abastece a base e a empilhadeira (garfo > 0,9 m com R/F ou ]/[) ergue ao nível 2. Quando os dois colaboram no mesmo corredor ou carga, o time ganha bônus coop!",
+        "A paleteira abastece a base e a empilhadeira (garfo > 0,9 m com R/F no J1 ou Numpad8/5 · Roda · ]/[ no J2) ergue ao nível 2. Quando os dois colaboram no mesmo corredor ou carga, o time ganha bônus coop!",
       ],
       [
         "4 · Terminal de Distribuição e Modais",
-        "Na zona Expedição, interaja com o Terminal (E / ENTER) para ver o estoque real por produto e setor, selecionar quantidade e escolher o modal (Rodoviário, Ferroviário, Aéreo ou Marítimo). O jogo segue rodando com o painel aberto; Esc fecha.",
+        "Na zona Expedição, interaja com o Terminal (E no J1 | Numpad2, L ou clique dir. no J2) para ver o estoque, escolher quantidade e modal (Rodoviário, Ferroviário, Aéreo ou Marítimo). Em 2P local, o J1 navega com W/S, A/D, 1–4, E e fecha em Q/⌫; o J2 usa Mouse, Setas e Numpad. Esc fecha.",
       ],
       [
         "5 · Prazo, Custo e Risco de Atraso",
@@ -33,19 +33,35 @@ const CONTENT = [
       ],
       [
         "6 · AGVs nos Corredores e Óleo",
-        "Além dos AGVs da Oficina Kaizen, AGVs autônomos patrulham os corredores do Porta-paletes: dê passagem! Poças de óleo ficam no piso até serem limpas com E/ENTER (1,5 s, +5 coins).",
+        "Além dos AGVs da Oficina Kaizen, AGVs autônomos patrulham os corredores do Porta-paletes: dê passagem! Poças de óleo ficam no piso até serem limpas com E (J1) ou Numpad2/L/clique dir. (J2) por 1,5 s (+5 coins).",
       ],
       [
         "7 · Correr a Pé e Fôlego",
-        "A pé e sem paleteira, segure Shift, Q (J1), J (J2) ou B/RB no controle para correr a ×1,5 da velocidade normal. O fôlego dura 3 s correndo, recarrega em 4 s e só volta a correr ao atingir 25%. Correr perto dos AGVs nos corredores aumenta o risco de colisão!",
+        "A pé e sem paleteira, segure Shift Esq ou Q (J1), Numpad3 / Shift Dir / J (J2) ou B/RB no controle para correr a ×1,5 da velocidade normal. O fôlego dura 3 s correndo, recarrega em 4 s e só volta a correr ao atingir 25%. Correr perto dos AGVs nos corredores aumenta o risco de colisão!",
       ],
       [
         "8 · Frota AGV e Painel (C)",
-        `Comprada na Oficina Kaizen após 3★ na Fase 1 (a partir de ${AGV_PRICES[1]} coins): o AGV 1 armazena paletes do Recebimento (+8 coins × mult. e +25 pts) e, no Nv. 3, o AGV 2 abastece o Embarque do Terminal. A ~2 m do painel "C", aperte E/ENTER para alternar entre Via Bloco, Corredor 1 e Corredor 2 Expressa.`,
+        `Comprada na Oficina Kaizen após 3★ na Fase 1 (a partir de ${AGV_PRICES[1]} coins): o AGV 1 leva paletes do Recebimento até a pré-armazenagem (3 vagas na entrada de cada setor, sem pontuar); você conclui a armazenagem na vaga certa para ganhar pontos, coins e cooperação. No Nv. 3, o AGV 2 leva paletes já armazenados ao Embarque. No painel "C", E / Numpad2 alterna a rota.`,
       ],
     ],
   },
 ] as const;
+
+const PHASE2_CONTROLS: [string, string, string][] = [
+  ["Mover", "W A S D", "Setas"],
+  ["Olhar livre", "Z / X / T / G", "Mouse (ou , . I M)"],
+  ["Centralizar câmera", "V", "Numpad 0 · Clique meio (ou N)"],
+  ["Pegar / Soltar", "Espaço", "Numpad 1 · Clique esq. (ou K / Enter)"],
+  ["Interagir / Limpar (segurar)", "E", "Numpad 2 · Clique dir. (ou L)"],
+  ["Correr / Dash", "Shift Esq · Q", "Numpad 3 · Shift Dir (ou J)"],
+  ["Garfo subir / descer", "R / F", "Numpad 8 / 5 · Roda (ou ] / [)"],
+  ["Câmera cabine / 3ª", "C", "Numpad 7"],
+  [
+    "Terminal (nav / ok / fechar)",
+    "W/S · A/D · 1–4 · E · Q/⌫",
+    "Mouse · ↑↓←→ · N4/N6 · N1 · N2/Esc",
+  ],
+];
 
 export function LogisticsHowTo({ level }: { level: number }) {
   const start = useUI((s) => s.start);
@@ -72,14 +88,41 @@ export function LogisticsHowTo({ level }: { level: number }) {
             ))}
           </div>
           {level === 1 && (
-            <div className="mt-5 border-t border-border pt-3 text-sm">
-              <strong>Câmera livre na empilhadeira e tela dividida:</strong> dentro da cabine você
-              olha livremente até ±120° nos lados e −20°/+40° na vertical sem retorno automático;
-              com <b>C</b> / <b>R3</b> em 3ª pessoa, orbita 360° em volta do veículo. Jogador 1 usa
-              mouse (clique ou arraste), <b>Z/X/T/G</b> e <b>V</b> para centralizar; Jogador 2 usa{" "}
-              <b>, / . / I / M</b> e <b>N</b>; controles usam analógico direito e <b>LB/L3</b>. Esc
-              pausa e libera o mouse.
-            </div>
+            <>
+              <div className="mt-5 overflow-x-auto rounded-md border border-border bg-background/60 p-4">
+                <h3 className="font-display text-xl font-black uppercase text-primary">
+                  Controles da Fase 2 · 2 jogadores no mesmo teclado
+                </h3>
+                <table className="mt-2 w-full text-left text-xs sm:text-sm">
+                  <thead className="text-[11px] uppercase tracking-wider text-muted-foreground">
+                    <tr>
+                      <th className="px-2 py-1">Ação</th>
+                      <th className="px-2 py-1 text-primary">Jogador 1 (teclado esq.)</th>
+                      <th className="px-2 py-1 text-dock-azul">Jogador 2 (mouse + numpad)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {PHASE2_CONTROLS.map(([action, p1, p2]) => (
+                      <tr key={action}>
+                        <td className="px-2 py-1.5 font-semibold text-foreground">{action}</td>
+                        <td className="px-2 py-1.5 text-muted-foreground">{p1}</td>
+                        <td className="px-2 py-1.5 text-muted-foreground">{p2}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="mt-4 border-t border-border pt-3 text-sm">
+                <strong>Câmera livre na empilhadeira e tela dividida:</strong> dentro da cabine você
+                olha livremente até ±120° nos lados e −20°/+40° na vertical sem retorno automático;
+                em 3ª pessoa, orbita 360° em volta do veículo. Em <b>1 jogador (ou online)</b>,
+                mouse + teclado completos atuam juntos (<b>Z/X/T/G</b> ou mouse, <b>V</b>{" "}
+                centraliza, <b>C</b> alterna cabine). Com <b>2 jogadores locais na Fase 2</b>, o
+                Jogador 1 usa só o teclado esquerdo e o Jogador 2 assume Mouse + Setas + Numpad;
+                controles usam analógico direito, <b>LB/L3</b> e <b>R3</b>. O primeiro clique no
+                canvas trava o ponteiro sem disparar pegar; <b>Esc</b> pausa e libera o mouse.
+              </div>
+            </>
           )}
           <div className="mt-6 flex justify-end gap-2">
             <Button

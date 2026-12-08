@@ -1060,11 +1060,13 @@ function CargoView({
         const stateTag =
           c.status === "embarque"
             ? "EMBARQUE AGV"
-            : c.status === "em_transito"
-              ? "EM TRÂNSITO"
-              : c.status === "armazenado"
-                ? "ESTOQUE"
-                : "ARMAZENAR";
+            : c.status === "pre_armazenagem"
+              ? "PRÉ-ARMAZENAGEM"
+              : c.status === "em_transito"
+                ? "EM TRÂNSITO"
+                : c.status === "armazenado"
+                  ? "ESTOQUE"
+                  : "ARMAZENAR";
         const nextText = `[${PRODUCT_BLOCK_LETTER[c.product]} ${PRODUCT_SYMBOL[c.product]}] ${PRODUCT_LABEL[c.product]} (${PRODUCT_COLOR_NAME[c.product]}) · ${stateTag}`;
         if (lastText.current !== nextText) {
           lastText.current = nextText;

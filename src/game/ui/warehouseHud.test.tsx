@@ -274,6 +274,7 @@ describe("HUD e netcode da Fase 2 (1 e 2 jogadores)", () => {
     expect(html).toContain("20%");
     expect(html).toContain("Correndo");
     expect(html).toContain("80%");
+    expect(html).toContain("Metas: ★ 630 · ★★ 1120 · ★★★ 1540");
     expect(html).not.toContain("Z-X-T-G");
 
     // Com inForklift ativo, exibe a dica de olhar livre e centralizar de cada jogador
@@ -296,14 +297,16 @@ describe("HUD e netcode da Fase 2 (1 e 2 jogadores)", () => {
     const forkSplitHtml = renderHtml(<SplitWarehouseHud />);
     expect(forkSplitHtml).toContain("Z-X-T-G");
     expect(forkSplitHtml).toContain("V centro");
-    expect(forkSplitHtml).toContain(", . I M");
-    expect(forkSplitHtml).toContain("N centro");
+    expect(forkSplitHtml).toContain("Mouse / , . I M");
+    expect(forkSplitHtml).toContain("Numpad0 / N centro");
 
     const howTo = renderHtml(<LogisticsHowTo level={1} />);
     expect(howTo).toContain("Terminal de Distribuição");
     expect(howTo).toContain("Cooperação no Nível 2");
     expect(howTo).toContain("Correr a Pé e Fôlego");
+    expect(howTo).toContain("Controles da Fase 2 · 2 jogadores no mesmo teclado");
     expect(howTo).toContain("±120°");
+    expect(howTo).not.toContain("Jogador 1 usa mouse");
   });
 
   it("oculta mira de 1ª pessoa e alternador de cabine na paleteira, mantendo-o só na empilhadeira", () => {

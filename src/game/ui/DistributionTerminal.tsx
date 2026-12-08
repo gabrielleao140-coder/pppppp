@@ -68,6 +68,7 @@ export interface DistributionTerminalProps {
   player: number;
   playerName?: string;
   compact?: boolean;
+  twoPlayerLocal?: boolean;
   stockSummary: WarehouseStockSummary;
   orders: WarehouseOrder[];
   activeShipments: ModalShipmentHud[];
@@ -77,8 +78,10 @@ export interface DistributionTerminalProps {
 }
 
 export function DistributionTerminal({
+  player,
   playerName,
   compact = false,
+  twoPlayerLocal = false,
   stockSummary,
   orders,
   activeShipments,
@@ -180,10 +183,94 @@ export function DistributionTerminal({
     onDispatch(product, clampedQty, modal);
   };
 
-  // Atalhos rápidos fora do modo compacto (evita colisão com Enter do P2 na tela dividida).
+  // Navegação por teclado isolada por jogador no modo 2P local; 1P/online mantém 1-4 + Enter.
   useEffect(() => {
-    if (compact) return;
+    const stepProduct = (delta: number) => {
+      const idx = PRODUCTS.indexOf(product);
+      const next = PRODUCTS[(idx + PRODUCTS.length + delta) % PRODUCTS.length] ?? PRODUCTS[0];
+      const nextAvail = stockSummary[next]?.total ?? 0;
+      setProduct(next);
+      setQuantity((prev) => (nextAvail > 0 ? Math.max(1, Math.min(prev, nextAvail)) : 1));
+    };
+    const stepModal = (delta: number) => {
+      const idx = MODAL_ORDER.indexOf(modal);
+      const next = MODAL_ORDER[(idx + MODAL_ORDER.length + delta) % MODAL_ORDER.length];
+      if (next) setModal(next);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (twoPlayerLocal) {
+        if (player === 0) {
+          // J1: apenas teclado esquerdo (W/S produto, A/D quantidade, 1–4 modal, E confirma, Q/Backspace fecha)
+          if (e.code === "KeyW") {
+            e.preventDefault();
+            if (!e.repeat) stepProduct(-1);
+          } else if (e.code === "KeyS") {
+            e.preventDefault();
+            if (!e.repeat) stepProduct(1);
+          } else if (e.code === "KeyA") {
+            e.preventDefault();
+            setQuantity((q) => Math.max(1, q - 1));
+          } else if (e.code === "KeyD") {
+            e.preventDefault();
+            setQuantity((q) => (available > 0 ? Math.min(available, q + 1) : 1));
+          } else if (e.code === "Digit1") {
+            e.preventDefault();
+            setModal("rodoviario");
+          } else if (e.code === "Digit2") {
+            e.preventDefault();
+            setModal("ferroviario");
+          } else if (e.code === "Digit3") {
+            e.preventDefault();
+            setModal("aeroviario");
+          } else if (e.code === "Digit4") {
+            e.preventDefault();
+            setModal("maritimo");
+          } else if (e.code === "KeyE") {
+            e.preventDefault();
+            if (!e.repeat && clampedQty > 0) onDispatch(product, clampedQty, modal);
+          } else if (e.code === "KeyQ" || e.code === "Backspace") {
+            e.preventDefault();
+            if (!e.repeat) onClose();
+          }
+          return;
+        }
+        if (player === 1) {
+          // J2: setas + numpad / alternativas (↑/↓ produto, ←/→ qtd, N4/N6 ou ,/. modal, N1/K/Enter confirma, N2/L/Backspace fecha)
+          if (e.code === "ArrowUp") {
+            e.preventDefault();
+            if (!e.repeat) stepProduct(-1);
+          } else if (e.code === "ArrowDown") {
+            e.preventDefault();
+            if (!e.repeat) stepProduct(1);
+          } else if (e.code === "ArrowLeft") {
+            e.preventDefault();
+            setQuantity((q) => Math.max(1, q - 1));
+          } else if (e.code === "ArrowRight") {
+            e.preventDefault();
+            setQuantity((q) => (available > 0 ? Math.min(available, q + 1) : 1));
+          } else if (e.code === "Numpad4" || e.code === "Comma") {
+            e.preventDefault();
+            if (!e.repeat) stepModal(-1);
+          } else if (e.code === "Numpad6" || e.code === "Period") {
+            e.preventDefault();
+            if (!e.repeat) stepModal(1);
+          } else if (
+            e.code === "Numpad1" ||
+            e.code === "KeyK" ||
+            e.code === "NumpadEnter" ||
+            (e.code === "Enter" && !(e.target instanceof HTMLButtonElement))
+          ) {
+            e.preventDefault();
+            if (!e.repeat && clampedQty > 0) onDispatch(product, clampedQty, modal);
+          } else if (e.code === "Numpad2" || e.code === "KeyL" || e.code === "Backspace") {
+            e.preventDefault();
+            if (!e.repeat) onClose();
+          }
+          return;
+        }
+      }
+
+      if (compact) return;
       if (e.key === "1") {
         e.preventDefault();
         setModal("rodoviario");
@@ -205,14 +292,26 @@ export function DistributionTerminal({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [compact, clampedQty, modal, onDispatch, product]);
+  }, [
+    available,
+    clampedQty,
+    compact,
+    modal,
+    onClose,
+    onDispatch,
+    player,
+    product,
+    stockSummary,
+    twoPlayerLocal,
+  ]);
 
   const totalStock =
     stockSummary.lanterna.total + stockSummary.radio.total + stockSummary.controle.total;
+  const j1KeyboardOnly = twoPlayerLocal && player === 0;
 
   return (
     <div
-      className={`pointer-events-auto plate flex flex-col overflow-hidden rounded-lg border-2 border-primary/80 bg-background/95 shadow-2xl backdrop-blur-sm ${
+      className={`${j1KeyboardOnly ? "pointer-events-none" : "pointer-events-auto"} plate flex flex-col overflow-hidden rounded-lg border-2 border-primary/80 bg-background/95 shadow-2xl backdrop-blur-sm ${
         compact
           ? "absolute inset-2 z-20 max-h-[calc(100%-1rem)] text-[11px]"
           : "fixed left-1/2 top-1/2 z-30 max-h-[90vh] w-[min(94vw,46rem)] -translate-x-1/2 -translate-y-1/2 text-xs"
@@ -235,7 +334,11 @@ export function DistributionTerminal({
         </div>
         <div className="flex items-center gap-2">
           <span className="hidden text-[10px] font-semibold text-muted-foreground sm:inline">
-            Simulação ativa · Esc fecha
+            {twoPlayerLocal
+              ? player === 0
+                ? "W/S prod · A/D qtd · 1–4 modal · E expedir · Q/⌫ fecha"
+                : "Mouse/↑↓ prod · ←→ qtd · N4/N6 modal · N1/Enter expedir"
+              : "Simulação ativa · Esc fecha"}
           </span>
           <button
             type="button"
@@ -244,7 +347,7 @@ export function DistributionTerminal({
             className="btn-steel flex items-center gap-1 rounded px-2 py-1 text-[11px] font-bold"
           >
             <X className="h-3.5 w-3.5" />
-            <span>Esc</span>
+            <span>{j1KeyboardOnly ? "Q / Esc" : "Esc"}</span>
           </button>
         </div>
       </div>

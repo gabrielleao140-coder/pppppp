@@ -25,6 +25,7 @@ import { PLAYER_COLORS } from "../colors";
 import { requestTerminalClose, requestTerminalDispatch } from "../input";
 import { MODAL_NAMES } from "../levels";
 import { computeSplitLayout } from "../scene/splitLayout";
+import { normalizeDifficultyMode } from "../sim/difficulty";
 import { EventEdgeArrowsHud } from "./EventEdgeArrowsHud";
 import {
   PRODUCT_BLOCK_LETTER,
@@ -33,6 +34,7 @@ import {
   PRODUCT_LABEL,
   PRODUCT_SYMBOL,
 } from "../sim/items";
+import { level2StarsFor } from "../sim/level2";
 import { FORK_LEVEL2_MIN, MODAL_COLORS, MODAL_ORDER } from "../sim/logistics";
 import type { ProductKind, TransportModal } from "../sim/types";
 import { expeditionComboMultiplier, orderCargoValue } from "../sim/warehouse";
@@ -74,11 +76,13 @@ function QuadrantMiniHud({
   name,
   hintText,
   hintTone,
+  twoPlayerLocal,
 }: {
   ph: SplitPlayerHud;
   name: string;
   hintText: string | null;
   hintTone: "info" | "warn";
+  twoPlayerLocal: boolean;
 }) {
   const color = PLAYER_COLORS[ph.id] ?? "#ffffff";
   return (
@@ -181,9 +185,13 @@ function QuadrantMiniHud({
           <div className="mt-1 text-[9px] text-muted-foreground">
             Câmera:{" "}
             {ph.id === 0
-              ? "Mouse / Z-X-T-G · V centro · C"
+              ? twoPlayerLocal
+                ? "Z-X-T-G olhar · V centro · C câm"
+                : "Mouse / Z-X-T-G · V centro · C"
               : ph.id === 1
-                ? ", . I M olhar · N centro"
+                ? twoPlayerLocal
+                  ? "Mouse / , . I M · Numpad0 / N centro · Numpad7 câm"
+                  : ", . I M olhar · N centro"
                 : "Analógico dir · LB centro · R3"}
           </div>
         )}
@@ -210,6 +218,13 @@ function MinimapScoreQuad({ minimap }: { minimap: WarehouseMinimap | null }) {
   const evolution = useUI((s) => s.hud.evolution);
   const logistics = useUI((s) => s.hud.logistics);
   const names = useUI((s) => s.progress.names);
+  const players = useUI((s) => s.hud.evolution?.workers.length ?? s.players);
+  const difficultyMode = useUI((s) =>
+    s.onlineRun
+      ? normalizeDifficultyMode(s.onlineRun.config.difficultyMode)
+      : s.progress.difficultyMode,
+  );
+  const [s1, s2, s3] = level2StarsFor(players, difficultyMode);
   const contract = evolution?.missions[0];
 
   return (
@@ -353,6 +368,9 @@ function MinimapScoreQuad({ minimap }: { minimap: WarehouseMinimap | null }) {
               Onda {logistics.wave}/3 ({logistics.waveName}) · Armaz: {logistics.stored} · Exp:{" "}
               {logistics.expedited}
             </span>
+            <span className="tabular font-semibold text-primary">
+              Metas: ★ {s1} · ★★ {s2} · ★★★ {s3}
+            </span>
             {logistics.coopCount > 0 && (
               <span className="font-bold text-success">Coop N2: {logistics.coopCount}</span>
             )}
@@ -375,11 +393,22 @@ export function SplitWarehouseHud() {
   const setMuted = useUI((s) => s.setMuted);
   const setPaused = useUI((s) => s.setPaused);
 
+  const players = useUI((s) => s.players);
+  const onlineRole = useUI((s) => s.onlineRole);
   const reduced = useUI((s) => s.progress.reduced);
   const trainingMode = useUI((s) => s.trainingMode || Boolean(s.hud.tutorial));
+  const difficultyMode = useUI((s) =>
+    s.onlineRun
+      ? normalizeDifficultyMode(s.onlineRun.config.difficultyMode)
+      : s.progress.difficultyMode,
+  );
 
   if (!logistics?.splitActive) return null;
 
+  const activePlayerCount = logistics.playerHuds.length || players;
+  const [star1, star2, star3] = level2StarsFor(activePlayerCount, difficultyMode);
+  const twoPlayerLocal =
+    onlineRole === null && (players === 2 || logistics.playerHuds.length === 2);
   const layout = computeSplitLayout(logistics.playerHuds.length, 1000, 1000);
   const sharedHint = hints.find((h) => h.player === null) ?? null;
   const contract = evolution?.missions[0];
@@ -415,10 +444,12 @@ export function SplitWarehouseHud() {
               name={playerName}
               hintText={playerHint?.text ?? null}
               hintTone={playerHint?.tone ?? "info"}
+              twoPlayerLocal={twoPlayerLocal}
             />
             {ph.terminalOpen && (
               <DistributionTerminal
                 compact
+                twoPlayerLocal={twoPlayerLocal}
                 player={vp.player}
                 playerName={playerName}
                 stockSummary={logistics.stockSummary}
@@ -460,6 +491,9 @@ export function SplitWarehouseHud() {
               {fmt(timeLeft)}
             </span>
             <span className="tabular font-bold text-primary">{score} pts</span>
+            <span className="tabular text-[11px] font-semibold text-muted-foreground">
+              Metas: ★ {star1} · ★★ {star2} · ★★★ {star3}
+            </span>
             <span className="flex items-center gap-1 rounded bg-secondary px-1.5 py-0.5 font-display text-[11px] font-black uppercase text-foreground">
               <Package className="h-3 w-3 text-primary" /> Onda {logistics.wave}/3 ·{" "}
               {logistics.waveName}

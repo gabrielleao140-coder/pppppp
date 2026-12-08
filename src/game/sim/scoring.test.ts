@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { PENALTY, comboMultiplier, deliveryPoints, starsFor } from "./scoring";
+import { LEVEL_2 } from "./level2";
+import { PENALTY, comboMultiplier, deliveryPoints, scaleThresholds, starsFor } from "./scoring";
 
 describe("pontuação", () => {
   it("combo sobe 0.25x por entrega seguida e trava em 2x", () => {
@@ -36,5 +37,19 @@ describe("pontuação", () => {
     expect(starsFor(60, th)).toBe(1);
     expect(starsFor(200, th)).toBe(2);
     expect(starsFor(280, th)).toBe(3);
+  });
+
+  it("scaleThresholds escala os novos limites da Fase 2 para 1, 2, 3 e 4 jogadores e modos de dificuldade", () => {
+    expect(LEVEL_2.stars).toEqual([630, 1120, 1540]);
+    expect(scaleThresholds(LEVEL_2.stars, 1)).toEqual([315, 560, 770]);
+    expect(scaleThresholds(LEVEL_2.stars, 2)).toEqual([630, 1120, 1540]);
+    expect(scaleThresholds(LEVEL_2.stars, 3)).toEqual([819, 1456, 2002]);
+    expect(scaleThresholds(LEVEL_2.stars, 4)).toEqual([1008, 1792, 2464]);
+    expect(scaleThresholds(LEVEL_2.stars, 2, "facil")).toEqual([504, 896, 1232]);
+    expect(scaleThresholds(LEVEL_2.stars, 2, "dificil")).toEqual([756, 1344, 1848]);
+
+    expect(starsFor(1539, LEVEL_2.stars, 2)).toBe(2);
+    expect(starsFor(1540, LEVEL_2.stars, 2)).toBe(3);
+    expect(starsFor(770, LEVEL_2.stars, 1)).toBe(3);
   });
 });

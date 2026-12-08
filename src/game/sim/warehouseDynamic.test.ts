@@ -1,5 +1,6 @@
 import { T } from "./constants";
 import { describe, expect, it } from "vitest";
+import { AGV_CAPACITIES, AGV_COUNT, AGV_SPEEDS } from "../fleet";
 import { contractTarget } from "../missions";
 import { createGame, step } from "./game";
 import { LEVEL_2 } from "./level2";
@@ -13,12 +14,13 @@ import {
 import { EMPTY_INPUT } from "./types";
 import {
   WAVE_NAMES,
+  configureFleet,
   dispatchFromTerminal,
   expeditionComboMultiplier,
   stepModalShipments,
   waveForTime,
 } from "./warehouse";
-import { HALL, ZONES } from "./warehouseWorld";
+import { HALL, PRE_STORAGE, ZONES } from "./warehouseWorld";
 
 function startPlaying(players = 1) {
   const g = createGame(LEVEL_2, players);
@@ -31,7 +33,7 @@ function startPlaying(players = 1) {
 describe("Fase 2 dinâmica, ondas, coop e acessibilidade", () => {
   it("mantém turno de 300s, rebalanceia estrelas/meta e divide em 3 ondas", () => {
     expect(LEVEL_2.duration).toBe(300);
-    expect(LEVEL_2.stars).toEqual([280, 620, 1020]);
+    expect(LEVEL_2.stars).toEqual([630, 1120, 1540]);
     expect(contractTarget(2, 1)).toBe(8);
     expect(contractTarget(2, 2)).toBe(16);
 
@@ -462,5 +464,228 @@ describe("Fase 2 dinâmica, ondas, coop e acessibilidade", () => {
     stepLogistics(g, dt, [{ ...EMPTY_INPUT, moveZ: -1, lookReset: true }]);
     expect(w.yaw).toBe(0);
     expect(w.pitch).toBe(0);
+  });
+});
+
+describe("Reequilíbrio do AGV da Fase 2 (mesma semente)", () => {
+  const SEED = 4242;
+
+  function bootWarehouse(players: number, agvLevel: number, seed = SEED) {
+    const g = createGame(LEVEL_2, players, seed);
+    configureFleet(g, agvLevel);
+    const dt = 1 / 30;
+    const idle = Array.from({ length: players }, () => ({ ...EMPTY_INPUT, yaw: 0, pitch: 0 }));
+    for (let i = 0; i < 110; i++) step(g, dt, idle);
+    return { g, dt, idle };
+  }
+
+  function simulatePlayerStoreShift(agvLevel: number) {
+    const { g, dt } = bootWarehouse(1, agvLevel, SEED);
+    const s = g.logistics;
+    const w = s.workers[0]!;
+    // Posiciona apenas 2 paletes de Lanterna no Recebimento e equipa o jogador na paleteira de Lanterna no Bloco A.
+    s.cargo = s.cargo.filter((c) => c.storedOnce);
+    const targetIds: number[] = [];
+    for (let i = 0; i < 2; i++) {
+      const id = s.nextCargo++;
+      targetIds.push(id);
+      s.cargo.push({
+        id,
+        x: 4.5,
+        y: 0.22,
+        z: 11.5 + i * 2.5,
+        modal: "rodoviario",
+        product: "lanterna",
+        size: "palete",
+        status: "recebimento",
+        holder: null,
+        slot: -1,
+        preStorageSlot: -1,
+        stagingSlot: -1,
+        storedOnce: false,
+        cooldown: 0,
+        deadline: g.time + 180,
+      });
+    }
+    const jackIdx = s.jacks.findIndex((j) => j.product === "lanterna");
+    const jack = s.jacks[jackIdx]!;
+    w.jack = jackIdx;
+    jack.owner = 0;
+    jack.x = PRE_STORAGE.bloco.x;
+    jack.z = PRE_STORAGE.bloco.z;
+    g.players[0]!.pos = { x: jack.x, z: jack.z };
+    // Pausa AGVs de corredor e caminhão para isolar a medição do tempo recebimento -> armazenagem.
+    s.delivery.aisleAgvs.forEach((a) => (a.pauseT = 999));
+    s.delivery.supplierTruck.nextArriveIn = 999;
+
+    const storedAt = new Map<number, number>();
+    const startTime = g.time;
+
+    const stepToward = (tx: number, tz: number) => {
+      const p = g.players[0]!;
+      const dx = tx - p.pos.x;
+      const dz = tz - p.pos.z;
+      const dist = Math.hypot(dx, dz);
+      const moveX = dist > 0.25 ? dx / dist : 0;
+      const moveZ = dist > 0.25 ? dz / dist : 0;
+      step(g, dt, [{ ...EMPTY_INPUT, moveX, moveZ, pick: false, yaw: 0, pitch: 0 }]);
+    };
+
+    const pickToward = (tx: number, tz: number) => {
+      const p = g.players[0]!;
+      p.vel = { x: 0, z: 0 };
+      const yaw = Math.atan2(tx - p.pos.x, -(tz - p.pos.z));
+      step(g, dt, [{ ...EMPTY_INPUT, pick: true, yaw, pitch: 0 }]);
+    };
+
+    for (let tick = 0; tick < 1800 && storedAt.size < targetIds.length; tick++) {
+      const carriedId = jack.cargo;
+      if (carriedId < 0) {
+        // Com AGV ativo, jogador aguarda/coleta na pré-armazenagem; sem AGV, vai buscar no Recebimento.
+        const ready =
+          agvLevel > 0
+            ? s.cargo.find(
+                (c) => targetIds.includes(c.id) && c.status === "pre_armazenagem" && !c.holder,
+              )
+            : s.cargo.find(
+                (c) => targetIds.includes(c.id) && c.status === "recebimento" && !c.holder,
+              );
+        if (!ready) {
+          stepToward(PRE_STORAGE.bloco.x, PRE_STORAGE.bloco.z);
+        } else {
+          const dist = Math.hypot(ready.x - g.players[0]!.pos.x, ready.z - g.players[0]!.pos.z);
+          if (dist > 1.25) {
+            stepToward(ready.x, ready.z);
+          } else {
+            pickToward(ready.x, ready.z);
+          }
+        }
+      } else {
+        const slot = s.slots
+          .filter(
+            (q) => q.kind === "bloco" && q.product === "lanterna" && q.level === 0 && q.cargo < 0,
+          )
+          .sort((a, b) => b.depth - a.depth)[0]!;
+        const dist = Math.hypot(slot.x - g.players[0]!.pos.x, slot.z - g.players[0]!.pos.z);
+        if (dist > 1.25) {
+          stepToward(slot.x, slot.z);
+        } else {
+          pickToward(slot.x, slot.z);
+          const c = s.cargo.find((x) => x.id === carriedId);
+          if (c?.storedOnce && !storedAt.has(c.id)) {
+            storedAt.set(c.id, g.time - startTime);
+          }
+        }
+      }
+    }
+
+    const times = Array.from(storedAt.values());
+    const avgTime = times.reduce((a, b) => a + b, 0) / Math.max(1, times.length);
+    return { g, storedCount: s.stored, avgTime, score: g.score, coins: g.extra.coins };
+  }
+
+  it("(a) turno inteiro sem nenhum jogador armazenar termina com 0 pontos de armazenagem mesmo com AGV nível 3", () => {
+    expect(AGV_SPEEDS).toEqual([0, 4.0, 5.0, 6.0]);
+    expect(AGV_CAPACITIES).toEqual([0, 1, 2, 2]);
+    expect(AGV_COUNT).toEqual([0, 1, 1, 2]);
+
+    // Mesmo no modo solo (soloAssistFor ativo), sem armazenagem manual não há pontos nem stored.
+    const { g, dt, idle } = bootWarehouse(1, 3, SEED);
+    g.players[0]!.pos = { x: 4, z: 25 };
+    const totalTicks = Math.ceil(305 / dt);
+    for (let i = 0; i < totalTicks && g.phase !== "ended"; i++) {
+      step(g, dt, idle);
+    }
+
+    expect(g.phase).toBe("ended");
+    expect(g.logistics.stored).toBe(0);
+    expect(g.stats.delivered).toBe(0);
+    expect(g.score).toBe(0);
+    expect(g.extra.coins).toBe(0);
+    for (const c of g.logistics.cargo) {
+      if (c.status === "pre_armazenagem") {
+        expect(c.storedOnce).toBe(false);
+        expect(c.slot).toBe(-1);
+      }
+    }
+  });
+
+  it("(b) AGV reduz o tempo médio entre receber e armazenar sem aumentar os pontos por palete", () => {
+    const semAgv = simulatePlayerStoreShift(0);
+    const comAgv = simulatePlayerStoreShift(2);
+
+    expect(semAgv.storedCount).toBe(2);
+    expect(comAgv.storedCount).toBe(2);
+    expect(comAgv.avgTime).toBeLessThan(semAgv.avgTime);
+    expect(comAgv.score / comAgv.storedCount).toBe(semAgv.score / semAgv.storedCount);
+    expect(comAgv.coins / comAgv.storedCount).toBe(semAgv.coins / semAgv.storedCount);
+  });
+
+  it("(c) pré-armazenagem cheia faz o AGV pausar entregas para o setor e paletes no Recebimento continuam expirando", () => {
+    const { g, dt, idle } = bootWarehouse(1, 1, SEED);
+    const s = g.logistics;
+    const d = s.delivery;
+    g.players[0]!.pos = { x: 4, z: 25 };
+
+    d.aisleAgvs.forEach((a) => (a.pauseT = 999));
+    d.supplierTruck.nextArriveIn = 999;
+
+    // Deixa o AGV preencher as 3 vagas da pré-armazenagem do Bloco antes da chegada do próximo caminhão.
+    for (let i = 0; i < 900; i++) {
+      step(g, dt, idle);
+      const count = s.cargo.filter(
+        (c) => c.status === "pre_armazenagem" && c.preStorageSector === "bloco",
+      ).length;
+      if (count >= 3) break;
+    }
+    const preBloco = s.cargo.filter(
+      (c) => c.status === "pre_armazenagem" && c.preStorageSector === "bloco",
+    );
+    expect(preBloco).toHaveLength(3);
+
+    // Simula chegada de caminhão de fornecedor com a pré-armazenagem já cheia: AGV pausa e paletes expiram no prazo.
+    d.supplierTruck.active = false;
+    d.supplierTruck.nextArriveIn = 0.01;
+    stepLogistics(g, dt, idle);
+    expect(d.supplierTruck.active).toBe(true);
+    const truckIds = [...d.supplierTruck.cargoIds];
+    expect(truckIds.length).toBeGreaterThanOrEqual(2);
+
+    // Avança 5 s: o AGV não retira nenhum palete do caminhão porque as 3 vagas estão cheias.
+    for (let i = 0; i < 150; i++) stepLogistics(g, dt, idle);
+    expect(
+      s.cargo.filter((c) => c.status === "pre_armazenagem" && c.preStorageSector === "bloco"),
+    ).toHaveLength(3);
+    for (const id of truckIds) {
+      const c = s.cargo.find((x) => x.id === id);
+      expect(c?.status).toBe("recebimento");
+    }
+
+    // Quando o prazo do caminhão termina, os paletes do Recebimento expiram normalmente.
+    const missedBefore = g.extra.missed;
+    d.supplierTruck.timeLeft = 0.01;
+    stepLogistics(g, dt, idle);
+    expect(d.supplierTruck.active).toBe(false);
+    expect(g.extra.missed).toBe(missedBefore + truckIds.length);
+  });
+
+  it("(d) sem AGV (nível 0) nenhum palete sai do Recebimento sozinho e nenhuma vaga de pré-armazenagem é ocupada", () => {
+    const { g, dt, idle } = bootWarehouse(1, 0, SEED);
+    g.players[0]!.pos = { x: 4, z: 25 };
+    const initialRecvIds = g.logistics.cargo
+      .filter((c) => c.status === "recebimento")
+      .map((c) => c.id);
+
+    for (let i = 0; i < 300; i++) step(g, dt, idle);
+
+    expect(g.logistics.cargo.filter((c) => c.status === "pre_armazenagem")).toHaveLength(0);
+    expect(g.logistics.stored).toBe(0);
+    expect(g.score).toBe(0);
+    expect(g.extra.coins).toBe(0);
+    for (const id of initialRecvIds) {
+      const c = g.logistics.cargo.find((x) => x.id === id);
+      expect(c?.status).toBe("recebimento");
+      expect(c?.holder).toBeNull();
+    }
   });
 });

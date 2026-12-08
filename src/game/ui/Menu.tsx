@@ -109,7 +109,8 @@ export function Menu() {
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-1 text-muted-foreground">
               <span className="keycap">Espaço</span> pegar · <span className="keycap">E</span>{" "}
-              operar · <span className="keycap">Shift</span> dash
+              operar · <span className="keycap">Shift Esq</span>/<span className="keycap">Q</span>{" "}
+              correr
             </div>
           </div>
           <div className="plate rounded-md p-3">
@@ -120,7 +121,8 @@ export function Menu() {
               <span className="keycap">Setas</span> mover
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-1 text-muted-foreground">
-              <span className="keycap">K</span> pegar · <span className="keycap">L</span> operar ·{" "}
+              <span className="keycap">Numpad 1</span>/<span className="keycap">K</span> pegar ·{" "}
+              <span className="keycap">Numpad 2</span>/<span className="keycap">L</span> operar ·{" "}
               <span className="keycap">J</span> dash
             </div>
           </div>
@@ -133,6 +135,13 @@ export function Menu() {
               podem usar controles.
             </div>
           </div>
+        </div>
+        <div className="plate max-w-3xl rounded-md px-3 py-2 text-xs text-muted-foreground">
+          <b className="text-foreground">Fase 2 (2 jogadores no mesmo teclado):</b> J1 joga só no
+          teclado esquerdo (olhar <span className="keycap">Z/X/T/G</span>, centro{" "}
+          <span className="keycap">V</span>, garfo <span className="keycap">R/F</span>, câm{" "}
+          <span className="keycap">C</span>) e J2 usa <b>Mouse + Setas + Numpad</b> (cliques/roda,{" "}
+          <span className="keycap">0/7</span> ou <span className="keycap">, . I M N</span>).
         </div>
       </div>
     </div>
