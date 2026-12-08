@@ -1,4 +1,5 @@
 import { MenuSystems, TestBadge } from "./MenuSystems";
+import { SaveSlots } from "./SaveSlots";
 import { useUI as useTestUI } from "../store";
 import { Button } from "@/components/ui/button";
 import { Link } from "@tanstack/react-router";
@@ -144,6 +145,7 @@ export function Menu() {
           <span className="keycap">0/7</span> ou <span className="keycap">, . I M N</span>).
         </div>
       </div>
+      <SaveSlots />
     </div>
   );
 }

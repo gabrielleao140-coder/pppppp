@@ -7,6 +7,7 @@ import {
   readProgress,
   recordBestStars,
 } from "./progress";
+import { resetSavesRuntimeForTest } from "./saves";
 import { useUI, type Results } from "./store";
 
 function sampleResults(stars: number, level = 1): Results {
@@ -48,6 +49,7 @@ function sampleResults(stars: number, level = 1): Results {
 describe("progresso e compra da frota (AGV)", () => {
   beforeEach(() => {
     localStorage.clear();
+    resetSavesRuntimeForTest();
     useUI.setState({
       progress: defaultProgress(),
       selectedLevel: 0,
@@ -145,6 +147,7 @@ describe("progresso e compra da frota (AGV)", () => {
     );
     expect(readProgress().stockByProduct).toEqual({ lanterna: 3, radio: 3, controle: 3 });
 
+    localStorage.clear();
     localStorage.setItem(
       PROGRESS_KEY,
       JSON.stringify({
@@ -169,12 +172,15 @@ describe("progresso e compra da frota (AGV)", () => {
     localStorage.setItem(PROGRESS_KEY, JSON.stringify({ coins: 10 }));
     expect(readProgress().bestStars).toEqual([0, 0]);
 
+    localStorage.clear();
     localStorage.setItem(PROGRESS_KEY, JSON.stringify({ bestStars: "invalido" }));
     expect(readProgress().bestStars).toEqual([0, 0]);
 
+    localStorage.clear();
     localStorage.setItem(PROGRESS_KEY, JSON.stringify({ bestStars: [-1, 4, "3"] }));
     expect(readProgress().bestStars).toEqual([0, 0]);
 
+    localStorage.clear();
     localStorage.setItem(PROGRESS_KEY, JSON.stringify({ bestStars: [2, 1.5, 3] }));
     expect(readProgress().bestStars).toEqual([2, 0]);
   });
@@ -256,11 +262,13 @@ describe("progresso e compra da frota (AGV)", () => {
     expect(fromReduced.graphics).toBe("baixa");
     expect(fromReduced.reduced).toBe(true);
 
+    localStorage.clear();
     localStorage.setItem(PROGRESS_KEY, JSON.stringify({ coins: 40, reduced: false }));
     const fromFull = readProgress();
     expect(fromFull.graphics).toBe("alta");
     expect(fromFull.reduced).toBe(false);
 
+    localStorage.clear();
     localStorage.setItem(PROGRESS_KEY, JSON.stringify({ graphics: "media", reduced: true }));
     const explicitMedia = readProgress();
     expect(explicitMedia.graphics).toBe("media");
@@ -287,6 +295,7 @@ describe("progresso e compra da frota (AGV)", () => {
     localStorage.setItem(PROGRESS_KEY, JSON.stringify({ coins: 80 }));
     expect(readProgress().difficultyMode).toBe("auto");
 
+    localStorage.clear();
     localStorage.setItem(PROGRESS_KEY, JSON.stringify({ difficultyMode: "invalido" }));
     expect(readProgress().difficultyMode).toBe("auto");
 

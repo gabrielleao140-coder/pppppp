@@ -1,3 +1,4 @@
+import { readActiveSaveProgress, writeActiveSaveProgress } from "./saves";
 import { type Modules, type ModuleKey, MODULES } from "./epi";
 import { AGV_PRICES, type FleetKey } from "./fleet";
 import { normalizeDifficultyMode, type DifficultyMode } from "./sim/difficulty";
@@ -59,61 +60,72 @@ export function normalizeNames(names: string[]) {
     return name;
   });
 }
-export function readProgress(): Progress {
+export function parseProgress(raw: unknown): Progress {
   const fallback = defaultProgress();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return fallback;
+  const data = raw as Record<string, unknown>;
+  const level = (v: unknown, min = 0) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.max(min, Math.min(3, Math.floor(v))) : min;
+  const count = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(99, Math.floor(v))) : 0;
+  const mods =
+    data.modules && typeof data.modules === "object" && !Array.isArray(data.modules)
+      ? (data.modules as Record<string, unknown>)
+      : undefined;
+  for (const key of Object.keys(MODULES) as ModuleKey[]) fallback.modules[key] = level(mods?.[key]);
+  fallback.agv = level(data.agv, 0);
+  fallback.coins =
+    typeof data.coins === "number" && Number.isFinite(data.coins)
+      ? Math.max(0, Math.floor(data.coins))
+      : 0;
+  const unlockedLevel = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.max(1, Math.min(2, Math.floor(v))) : 1;
+  fallback.unlocked = unlockedLevel(data.unlocked);
+  const star = (v: unknown) =>
+    typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 3 ? v : 0;
+  if (Array.isArray(data.bestStars)) {
+    fallback.bestStars = [star(data.bestStars[0]), star(data.bestStars[1])];
+  }
+  if (data.graphics === "alta" || data.graphics === "media" || data.graphics === "baixa") {
+    fallback.graphics = data.graphics;
+    fallback.reduced = data.graphics === "baixa";
+  } else {
+    fallback.reduced = data.reduced === true;
+    fallback.graphics = fallback.reduced ? "baixa" : "alta";
+  }
+  fallback.difficultyMode = normalizeDifficultyMode(data.difficultyMode);
+  if (
+    data.stockByProduct &&
+    typeof data.stockByProduct === "object" &&
+    !Array.isArray(data.stockByProduct)
+  ) {
+    const stockObj = data.stockByProduct as Record<string, unknown>;
+    fallback.stockByProduct = {
+      lanterna: count(stockObj.lanterna),
+      radio: count(stockObj.radio),
+      controle: count(stockObj.controle),
+    };
+  } else if (typeof data.stock === "number" && Number.isFinite(data.stock)) {
+    fallback.stockByProduct = splitLegacyStock(data.stock);
+  }
+  fallback.names = normalizeNames(
+    Array.isArray(data.names)
+      ? data.names.map((n: unknown) => (typeof n === "string" ? n : ""))
+      : fallback.names,
+  );
+  fallback.agvTutorialSeen = data.agvTutorialSeen === true;
+  return fallback;
+}
+export function readProgress(): Progress {
   try {
-    const data = JSON.parse(localStorage.getItem(PROGRESS_KEY) ?? "null");
-    if (!data || typeof data !== "object") return fallback;
-    const level = (v: unknown, min = 0) =>
-      typeof v === "number" && Number.isFinite(v) ? Math.max(min, Math.min(3, Math.floor(v))) : min;
-    const count = (v: unknown) =>
-      typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(99, Math.floor(v))) : 0;
-    for (const key of Object.keys(MODULES) as ModuleKey[])
-      fallback.modules[key] = level(data.modules?.[key]);
-    fallback.agv = level(data.agv, 0);
-    fallback.coins =
-      typeof data.coins === "number" && Number.isFinite(data.coins)
-        ? Math.max(0, Math.floor(data.coins))
-        : 0;
-    const unlockedLevel = (v: unknown) =>
-      typeof v === "number" && Number.isFinite(v) ? Math.max(1, Math.min(2, Math.floor(v))) : 1;
-    fallback.unlocked = unlockedLevel(data.unlocked);
-    const star = (v: unknown) =>
-      typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 3 ? v : 0;
-    if (Array.isArray(data.bestStars)) {
-      fallback.bestStars = [star(data.bestStars[0]), star(data.bestStars[1])];
-    }
-    if (data.graphics === "alta" || data.graphics === "media" || data.graphics === "baixa") {
-      fallback.graphics = data.graphics;
-      fallback.reduced = data.graphics === "baixa";
-    } else {
-      fallback.reduced = data.reduced === true;
-      fallback.graphics = fallback.reduced ? "baixa" : "alta";
-    }
-    fallback.difficultyMode = normalizeDifficultyMode(data.difficultyMode);
-    if (data.stockByProduct && typeof data.stockByProduct === "object") {
-      fallback.stockByProduct = {
-        lanterna: count(data.stockByProduct.lanterna),
-        radio: count(data.stockByProduct.radio),
-        controle: count(data.stockByProduct.controle),
-      };
-    } else if (typeof data.stock === "number" && Number.isFinite(data.stock)) {
-      fallback.stockByProduct = splitLegacyStock(data.stock);
-    }
-    fallback.names = normalizeNames(
-      Array.isArray(data.names)
-        ? data.names.map((n: unknown) => (typeof n === "string" ? n : ""))
-        : fallback.names,
-    );
-    fallback.agvTutorialSeen = data.agvTutorialSeen === true;
-    return fallback;
+    return readActiveSaveProgress();
   } catch {
-    return fallback;
+    return defaultProgress();
   }
 }
 export function saveProgress(progress: Progress) {
   try {
-    localStorage.setItem(PROGRESS_KEY, JSON.stringify(progress));
+    writeActiveSaveProgress(progress);
   } catch {
     /* Storage may be disabled or full; play remains available. */
   }

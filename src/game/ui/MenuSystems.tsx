@@ -1,5 +1,15 @@
 import { useState } from "react";
-import { Boxes, Coins, GraduationCap, Lock, Warehouse, Wifi, Wrench, X } from "lucide-react";
+import {
+  Boxes,
+  Coins,
+  GraduationCap,
+  Lock,
+  UserRound,
+  Warehouse,
+  Wifi,
+  Wrench,
+  X,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LEVELS } from "../levels";
 import { disconnectRoom, openRoom } from "../network";
@@ -17,16 +27,37 @@ export function MenuSystems() {
   const ui = useUI();
   const [code, setCode] = useState("");
   const icons = [Boxes, Warehouse];
+  const activeSave = ui.saves.find((s) => s.id === ui.activeSaveId);
+  const activeSaveName = activeSave?.nome ?? "Save 1";
   return (
     <div className="max-w-3xl space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <span className="flex items-center gap-2 font-display text-2xl font-bold text-primary">
           <Coins /> {ui.progress.coins} TurnoCoins
         </span>
-        <Button variant="outline" onClick={() => useUI.setState({ screen: "workshop" })}>
-          <Wrench /> Oficina Kaizen
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            title="Quem vai jogar? Trocar ou gerenciar saves"
+            disabled={Boolean(ui.onlineRole)}
+            onClick={() => ui.openSaveSelector()}
+          >
+            <UserRound /> {activeSaveName}
+          </Button>
+          <Button variant="outline" onClick={() => useUI.setState({ screen: "workshop" })}>
+            <Wrench /> Oficina Kaizen
+          </Button>
+        </div>
       </div>
+      {ui.storageUnavailable && (
+        <p
+          role="status"
+          className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs text-muted-foreground"
+        >
+          Armazenamento local indisponível: os saves funcionam em memória apenas nesta sessão.
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm font-semibold text-muted-foreground">Seleção de fases</span>
         {ui.testMode && <TestBadge />}

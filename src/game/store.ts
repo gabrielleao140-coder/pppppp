@@ -8,6 +8,25 @@ import {
   type GraphicsProfile,
   type Progress,
 } from "./progress";
+import {
+  LEGACY_TREINOS_KEY,
+  activateSaveSlot,
+  createSaveSlot,
+  deleteSaveSlot,
+  exportSaveCode,
+  getActiveSaveId,
+  importSaveCode,
+  isStorageUnavailable,
+  listSaves,
+  readActiveTrainedLevels,
+  renameSaveSlot,
+  resetSaveSlot,
+  writeActiveTrainedLevels,
+  type SaveActionResult,
+  type SaveMeta,
+  type SaveSlotSummary,
+  type TrainedLevels,
+} from "./saves";
 import { LEVELS } from "./levels";
 import type { HostRunConfig } from "./netcode";
 import { sendRoom } from "./network";
@@ -151,14 +170,28 @@ export interface OnlineRunPayload {
 }
 
 export const TEST_MODE_KEY = "turno-caotico:modo-teste";
-export const TREINOS_KEY = "turno-caotico:treinos";
-export type TrainedLevels = [boolean, boolean];
+export const TREINOS_KEY = LEGACY_TREINOS_KEY;
+export type { TrainedLevels };
 
 interface UIState {
   testMode: boolean;
   setTestMode: (on: boolean) => void;
   progress: Progress;
   trainedLevels: TrainedLevels;
+  saves: SaveSlotSummary[];
+  activeSaveId: string;
+  saveSelectorOpen: boolean;
+  storageUnavailable: boolean;
+  openSaveSelector: () => void;
+  closeSaveSelector: () => void;
+  refreshSaves: () => void;
+  selectSave: (id: string) => SaveActionResult<SaveSlotSummary>;
+  createSave: (nome: string) => SaveActionResult<SaveSlotSummary>;
+  renameSave: (id: string, nome: string) => SaveActionResult<SaveMeta>;
+  deleteSave: (id: string, confirmationName: string) => SaveActionResult<{ activeId: string }>;
+  resetSave: (id: string) => SaveActionResult<SaveSlotSummary>;
+  exportSave: (id?: string) => SaveActionResult<string>;
+  importSave: (code: string) => SaveActionResult<SaveSlotSummary>;
   trainingMode: boolean;
   bankedCoins: number;
   bankCoins: (coins: number) => void;
@@ -235,30 +268,166 @@ export const EMPTY_HUD: Hud = {
   hints: [],
 };
 
-function readTrainedLevels(): TrainedLevels {
-  try {
-    const raw = JSON.parse(localStorage.getItem(TREINOS_KEY) ?? "null");
-    if (Array.isArray(raw)) {
-      return [Boolean(raw[0]), Boolean(raw[1])];
-    }
-  } catch {
-    /* opcional */
-  }
-  return [false, false];
-}
-
-function saveTrainedLevels(levels: TrainedLevels) {
-  try {
-    localStorage.setItem(TREINOS_KEY, JSON.stringify(levels));
-  } catch {
-    /* opcional */
-  }
+function canManageSaves(s: UIState): boolean {
+  return s.screen === "menu" && !s.trainingMode && s.onlineRole === null;
 }
 
 export const useUI = create<UIState>((set, get) => ({
   bankedCoins: 0,
   testMode: false,
   trainedLevels: [false, false],
+  saves: [],
+  activeSaveId: "save-1",
+  saveSelectorOpen: false,
+  storageUnavailable: false,
+  openSaveSelector: () =>
+    set((s) => {
+      if (!canManageSaves(s)) return {};
+      return {
+        saveSelectorOpen: true,
+        saves: listSaves(),
+        activeSaveId: getActiveSaveId(),
+        storageUnavailable: isStorageUnavailable(),
+      };
+    }),
+  closeSaveSelector: () => set({ saveSelectorOpen: false }),
+  refreshSaves: () =>
+    set({
+      saves: listSaves(),
+      activeSaveId: getActiveSaveId(),
+      storageUnavailable: isStorageUnavailable(),
+    }),
+  selectSave: (id) => {
+    const s = get();
+    if (!canManageSaves(s)) {
+      return {
+        ok: false,
+        error: "Só é possível trocar de save no menu principal, fora de partida ou sala online.",
+      };
+    }
+    saveProgress(s.progress);
+    writeActiveTrainedLevels(s.trainedLevels);
+    const res = activateSaveSlot(id);
+    if (!res.ok) {
+      set({ storageUnavailable: isStorageUnavailable() });
+      return res;
+    }
+    set({
+      progress: res.data.progress,
+      trainedLevels: res.data.trainedLevels,
+      activeSaveId: res.data.id,
+      saves: listSaves(),
+      bankedCoins: 0,
+      selectedLevel: 0,
+      results: null,
+      saveSelectorOpen: false,
+      storageUnavailable: isStorageUnavailable(),
+    });
+    return res;
+  },
+  createSave: (nome) => {
+    const s = get();
+    if (!canManageSaves(s)) {
+      return {
+        ok: false,
+        error: "Só é possível criar novo save no menu principal, fora de partida ou sala online.",
+      };
+    }
+    saveProgress(s.progress);
+    writeActiveTrainedLevels(s.trainedLevels);
+    const res = createSaveSlot(nome);
+    if (!res.ok) {
+      set({ storageUnavailable: isStorageUnavailable() });
+      return res;
+    }
+    set({
+      progress: res.data.progress,
+      trainedLevels: res.data.trainedLevels,
+      activeSaveId: res.data.id,
+      saves: listSaves(),
+      bankedCoins: 0,
+      selectedLevel: 0,
+      results: null,
+      saveSelectorOpen: false,
+      storageUnavailable: isStorageUnavailable(),
+    });
+    return res;
+  },
+  renameSave: (id, nome) => {
+    const s = get();
+    if (!canManageSaves(s)) {
+      return { ok: false, error: "Volte ao menu principal para renomear saves." };
+    }
+    const res = renameSaveSlot(id, nome);
+    set({
+      saves: listSaves(),
+      activeSaveId: getActiveSaveId(),
+      storageUnavailable: isStorageUnavailable(),
+    });
+    return res;
+  },
+  deleteSave: (id, confirmationName) => {
+    const s = get();
+    if (!canManageSaves(s)) {
+      return { ok: false, error: "Volte ao menu principal para excluir saves." };
+    }
+    const previousActiveId = s.activeSaveId;
+    const res = deleteSaveSlot(id, confirmationName);
+    if (!res.ok) {
+      set({ storageUnavailable: isStorageUnavailable() });
+      return res;
+    }
+    const nextActiveId = res.data.activeId;
+    const changedActive = nextActiveId !== previousActiveId;
+    set({
+      activeSaveId: nextActiveId,
+      saves: listSaves(),
+      progress: changedActive ? readProgress() : s.progress,
+      trainedLevels: changedActive ? readActiveTrainedLevels() : s.trainedLevels,
+      bankedCoins: changedActive ? 0 : s.bankedCoins,
+      selectedLevel: changedActive ? 0 : s.selectedLevel,
+      results: changedActive ? null : s.results,
+      storageUnavailable: isStorageUnavailable(),
+    });
+    return res;
+  },
+  resetSave: (id) => {
+    const s = get();
+    if (!canManageSaves(s)) {
+      return { ok: false, error: "Volte ao menu principal para zerar saves." };
+    }
+    const res = resetSaveSlot(id);
+    if (!res.ok) {
+      set({ storageUnavailable: isStorageUnavailable() });
+      return res;
+    }
+    const isActive = id === s.activeSaveId || res.data.active;
+    set({
+      saves: listSaves(),
+      activeSaveId: getActiveSaveId(),
+      progress: isActive ? res.data.progress : s.progress,
+      trainedLevels: isActive ? res.data.trainedLevels : s.trainedLevels,
+      bankedCoins: isActive ? 0 : s.bankedCoins,
+      selectedLevel: isActive ? 0 : s.selectedLevel,
+      results: isActive ? null : s.results,
+      storageUnavailable: isStorageUnavailable(),
+    });
+    return res;
+  },
+  exportSave: (id) => exportSaveCode(id ?? get().activeSaveId),
+  importSave: (code) => {
+    const s = get();
+    if (!canManageSaves(s)) {
+      return { ok: false, error: "Volte ao menu principal para importar saves." };
+    }
+    const res = importSaveCode(code);
+    set({
+      saves: listSaves(),
+      activeSaveId: getActiveSaveId(),
+      storageUnavailable: isStorageUnavailable(),
+    });
+    return res;
+  },
   trainingMode: false,
   setTestMode: (testMode) =>
     set((s) => {
@@ -280,7 +449,7 @@ export const useUI = create<UIState>((set, get) => ({
       if (!earned) return {};
       const progress = { ...s.progress, coins: s.progress.coins + earned };
       saveProgress(progress);
-      return { progress, bankedCoins: coins };
+      return { progress, bankedCoins: coins, storageUnavailable: isStorageUnavailable() };
     }),
   progress: defaultProgress(),
   selectedLevel: 0,
@@ -303,7 +472,22 @@ export const useUI = create<UIState>((set, get) => ({
     } catch {
       /* opcional */
     }
-    set({ progress: readProgress(), trainedLevels: readTrainedLevels(), testMode });
+    const saves = listSaves();
+    const activeSaveId = getActiveSaveId();
+    const progress = readProgress();
+    const trainedLevels = readActiveTrainedLevels();
+    const current = get();
+    const canOpenSelector =
+      current.screen === "menu" && !current.trainingMode && current.onlineRole === null;
+    set({
+      progress,
+      trainedLevels,
+      saves,
+      activeSaveId,
+      saveSelectorOpen: canOpenSelector && saves.length > 1,
+      storageUnavailable: isStorageUnavailable(),
+      testMode,
+    });
   },
   setPlayerName: (index, name) =>
     set((s) => {
@@ -311,33 +495,33 @@ export const useUI = create<UIState>((set, get) => ({
       names[index] = name.slice(0, 12);
       const progress = { ...s.progress, names };
       saveProgress(progress);
-      return { progress };
+      return { progress, saves: listSaves(), storageUnavailable: isStorageUnavailable() };
     }),
   setReduced: (reduced) =>
     set((s) => {
       const graphics: GraphicsProfile = reduced ? "baixa" : "alta";
       const progress = { ...s.progress, reduced, graphics };
       saveProgress(progress);
-      return { progress };
+      return { progress, saves: listSaves(), storageUnavailable: isStorageUnavailable() };
     }),
   setGraphics: (graphics) =>
     set((s) => {
       const progress = { ...s.progress, graphics, reduced: graphics === "baixa" };
       saveProgress(progress);
-      return { progress };
+      return { progress, saves: listSaves(), storageUnavailable: isStorageUnavailable() };
     }),
   setDifficultyMode: (mode) =>
     set((s) => {
       const difficultyMode = normalizeDifficultyMode(mode);
       const progress = { ...s.progress, difficultyMode };
       saveProgress(progress);
-      return { progress };
+      return { progress, saves: listSaves(), storageUnavailable: isStorageUnavailable() };
     }),
   buy: (key) =>
     set((s) => {
       const progress = purchase(s.progress, key);
       saveProgress(progress);
-      return { progress };
+      return { progress, saves: listSaves(), storageUnavailable: isStorageUnavailable() };
     }),
   screen: "menu",
   players: 1,
@@ -378,6 +562,9 @@ export const useUI = create<UIState>((set, get) => ({
       }
       return {
         progress,
+        saves: listSaves(),
+        saveSelectorOpen: false,
+        storageUnavailable: isStorageUnavailable(),
         trainingMode: false,
         bankedCoins: 0,
         screen: "game",
@@ -401,6 +588,7 @@ export const useUI = create<UIState>((set, get) => ({
       const nextRunId = s.runId + 1;
       return {
         selectedLevel: idx,
+        saveSelectorOpen: false,
         trainingMode: true,
         bankedCoins: 0,
         screen: "game",
@@ -422,8 +610,13 @@ export const useUI = create<UIState>((set, get) => ({
     const idx = Math.max(0, Math.min(1, s.selectedLevel)) as 0 | 1;
     const trainedLevels: TrainedLevels = [...s.trainedLevels] as TrainedLevels;
     trainedLevels[idx] = true;
-    saveTrainedLevels(trainedLevels);
-    set({ trainedLevels, trainingMode: false });
+    writeActiveTrainedLevels(trainedLevels);
+    set({
+      trainedLevels,
+      saves: listSaves(),
+      storageUnavailable: isStorageUnavailable(),
+      trainingMode: false,
+    });
     get().start();
   },
   completeTrainingToPhase: () => {
@@ -431,8 +624,13 @@ export const useUI = create<UIState>((set, get) => ({
     const idx = Math.max(0, Math.min(1, s.selectedLevel)) as 0 | 1;
     const trainedLevels: TrainedLevels = [...s.trainedLevels] as TrainedLevels;
     trainedLevels[idx] = true;
-    saveTrainedLevels(trainedLevels);
-    set({ trainedLevels, trainingMode: false });
+    writeActiveTrainedLevels(trainedLevels);
+    set({
+      trainedLevels,
+      saves: listSaves(),
+      storageUnavailable: isStorageUnavailable(),
+      trainingMode: false,
+    });
     get().start();
   },
   markAgvTutorialSeen: () =>
@@ -440,7 +638,7 @@ export const useUI = create<UIState>((set, get) => ({
       if (s.progress.agvTutorialSeen) return {};
       const progress = { ...s.progress, agvTutorialSeen: true };
       saveProgress(progress);
-      return { progress };
+      return { progress, saves: listSaves(), storageUnavailable: isStorageUnavailable() };
     }),
   skipAgvTutorial: () =>
     set((s) => {
@@ -450,6 +648,8 @@ export const useUI = create<UIState>((set, get) => ({
       if (!s.progress.agvTutorialSeen) saveProgress(progress);
       return {
         progress,
+        saves: listSaves(),
+        storageUnavailable: isStorageUnavailable(),
         hud: { ...s.hud, agvTutorial: undefined },
       };
     }),
@@ -463,6 +663,7 @@ export const useUI = create<UIState>((set, get) => ({
       const players = Math.max(1, Math.min(4, Math.floor(msg.players)));
       return {
         selectedLevel: level,
+        saveSelectorOpen: false,
         trainingMode: false,
         players,
         viewPlayer: 1,
@@ -492,6 +693,9 @@ export const useUI = create<UIState>((set, get) => ({
       viewPlayer: 0,
       onlineDisconnected: false,
       onlineRun: null,
+      saves: listSaves(),
+      activeSaveId: getActiveSaveId(),
+      storageUnavailable: isStorageUnavailable(),
     });
   },
   finish: (results) =>
@@ -513,7 +717,13 @@ export const useUI = create<UIState>((set, get) => ({
         : s.progress;
       const progress = recordBestStars(base, levelIndex, results.stars);
       saveProgress(progress);
-      return { screen: "results", results, progress };
+      return {
+        screen: "results",
+        results,
+        progress,
+        saves: listSaves(),
+        storageUnavailable: isStorageUnavailable(),
+      };
     }),
   setPaused: (paused) => {
     sendRoom("pause", { paused });
