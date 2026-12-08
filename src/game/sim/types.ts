@@ -135,10 +135,48 @@ export interface OilSpill {
   cleanProgress?: number;
 }
 
-export interface TerminalDispatchRequest {
+export interface DispatchLine {
   product: ProductKind;
   quantity: number;
+}
+
+export type TerminalDispatchRequest =
+  | {
+      lines: DispatchLine[];
+      modal: TransportModal;
+    }
+  | {
+      product: ProductKind;
+      quantity: number;
+      modal: TransportModal;
+    };
+
+export function normalizeTerminalDispatch(req: TerminalDispatchRequest): {
+  lines: DispatchLine[];
   modal: TransportModal;
+} {
+  if ("lines" in req) {
+    const merged = new Map<ProductKind, number>();
+    for (const line of req.lines) {
+      const q = Math.floor(line.quantity);
+      if (q > 0) merged.set(line.product, (merged.get(line.product) ?? 0) + q);
+    }
+    return {
+      lines: Array.from(merged.entries()).map(([product, quantity]) => ({ product, quantity })),
+      modal: req.modal,
+    };
+  }
+  const q = Math.floor(req.quantity);
+  return {
+    lines: q > 0 ? [{ product: req.product, quantity: q }] : [],
+    modal: req.modal,
+  };
+}
+
+export interface TerminalPreviewSnapshot {
+  lines: DispatchLine[];
+  modal: TransportModal;
+  selectedOrderId?: number | null;
 }
 
 export interface PlayerInput {
@@ -161,6 +199,7 @@ export interface PlayerInput {
   modalSelect?: TransportModal;
   terminalClose?: boolean;
   terminalDispatch?: TerminalDispatchRequest;
+  terminalPreview?: TerminalPreviewSnapshot;
 }
 
 export const EMPTY_INPUT: PlayerInput = {

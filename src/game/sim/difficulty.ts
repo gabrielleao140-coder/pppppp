@@ -239,17 +239,33 @@ export function warehouseMaxOrdersFor(
   return Math.max(1, Math.round(base * difficultyFor(playerCount, mode).maxOrders));
 }
 
+const NORMAL_ORDER_DEADLINES: readonly [number, number, number, number, number, number] = [
+  62, 78, 90, 100, 108, 115,
+];
+const VIP_ORDER_DEADLINES: readonly [number, number, number] = [44, 52, 58];
+
 export function warehouseOrderDeadlineFor(
   opts: { vip: boolean; quantity: number; wave: WarehouseWave },
   playerCount: number,
   mode: DifficultyMode = "auto",
 ): number {
   const d = difficultyFor(playerCount, mode);
-  const base = opts.vip
-    ? 44 - (opts.wave - 1) * 6
-    : opts.quantity >= 2
-      ? 78 - (opts.wave - 1) * 8
-      : 62 - (opts.wave - 1) * 7;
+  const waveIdx = Math.max(0, opts.wave - 1);
+  let base: number;
+  if (opts.vip) {
+    const idx = Math.max(
+      0,
+      Math.min(VIP_ORDER_DEADLINES.length - 1, Math.floor(opts.quantity) - 1),
+    );
+    base = VIP_ORDER_DEADLINES[idx]! - waveIdx * 6;
+  } else {
+    const idx = Math.max(
+      0,
+      Math.min(NORMAL_ORDER_DEADLINES.length - 1, Math.floor(opts.quantity) - 1),
+    );
+    const wavePenalty = idx === 0 ? 7 : 8;
+    base = NORMAL_ORDER_DEADLINES[idx]! - waveIdx * wavePenalty;
+  }
   const mult = opts.vip ? d.vipTime : d.orderTime;
   return Math.max(12, Math.round(base * mult));
 }

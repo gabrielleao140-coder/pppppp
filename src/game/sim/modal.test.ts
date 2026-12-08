@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { modalFromKeys } from "../input";
 import { LEVELS, MODAL_NAMES } from "../levels";
+import { warehouseOrderDeadlineFor } from "./difficulty";
 import { createGame } from "./game";
 import { LEVEL_2 } from "./level2";
 import {
@@ -14,6 +15,7 @@ import { EMPTY_INPUT, type ProductKind, type TransportModal } from "./types";
 import {
   dispatchFromTerminal,
   estimateTerminalDispatch,
+  orderCargoValue,
   stepModalShipments,
   warehouseWorker,
   type WarehouseOrder,
@@ -129,28 +131,28 @@ describe("Terminal de Distribuição e escolha de modal na Fase 2", () => {
     expect(MODAL_SPECS.rodoviario).toMatchObject({
       cost: 10,
       transitTime: 14,
-      capacity: 2,
+      capacity: 3,
       delayRisk: 0.15,
       delayExtra: 6,
     });
     expect(MODAL_SPECS.ferroviario).toMatchObject({
       cost: 14,
       transitTime: 22,
-      capacity: 4,
+      capacity: 5,
       delayRisk: 0.1,
       delayExtra: 8,
     });
     expect(MODAL_SPECS.aeroviario).toMatchObject({
       cost: 26,
       transitTime: 6,
-      capacity: 1,
+      capacity: 2,
       delayRisk: 0.05,
       delayExtra: 4,
     });
     expect(MODAL_SPECS.maritimo).toMatchObject({
       cost: 8,
       transitTime: 34,
-      capacity: 6,
+      capacity: 8,
       delayRisk: 0.25,
       delayExtra: 12,
     });
@@ -240,23 +242,51 @@ describe("Terminal de Distribuição e escolha de modal na Fase 2", () => {
     expect(gSlow.score).toBeLessThan(gFast.score);
   });
 
-  it("divide viagens conforme capacidade do modal e aplica bônus de embarque do AGV 2", () => {
-    const gRodo = createGame(LEVEL_2, 1);
-    gRodo.phase = "playing";
-    gRodo.rng = () => 0.99;
-    seedStoredPallets(gRodo, "lanterna", 3);
-    const resRodo = dispatchFromTerminal(gRodo, 0, "lanterna", 3, "rodoviario");
-    // 3 paletes no Rodoviário (cap 2) = 2 viagens = 20c
-    expect(resRodo).toMatchObject({ ok: true, dispatched: 3, trips: 2, totalCost: 20 });
-    expect(gRodo.logistics.delivery.activeShipments).toHaveLength(2);
+  it("divide viagens conforme capacidade do modal, aplica frete cheio (-20%) e bônus do AGV 2", () => {
+    const gRodoFull = createGame(LEVEL_2, 1);
+    gRodoFull.phase = "playing";
+    gRodoFull.rng = () => 0.99;
+    seedStoredPallets(gRodoFull, "lanterna", 3);
+    const resRodoFull = dispatchFromTerminal(gRodoFull, 0, "lanterna", 3, "rodoviario");
+    // 3 paletes no Rodoviário (cap 3) = 1 viagem com frete cheio (3/3 >= 75%) = 8c
+    expect(resRodoFull).toMatchObject({
+      ok: true,
+      dispatched: 3,
+      trips: 1,
+      totalCost: 8,
+      fullLoadTrips: 1,
+    });
+    expect(gRodoFull.logistics.delivery.activeShipments).toHaveLength(1);
+    expect(gRodoFull.logistics.delivery.activeShipments[0]?.fullLoad).toBe(true);
+
+    const gRodoSplit = createGame(LEVEL_2, 1);
+    gRodoSplit.phase = "playing";
+    gRodoSplit.rng = () => 0.99;
+    seedStoredPallets(gRodoSplit, "lanterna", 4);
+    const resRodoSplit = dispatchFromTerminal(gRodoSplit, 0, "lanterna", 4, "rodoviario");
+    // 4 paletes no Rodoviário (cap 3) = 2 viagens (3/3 a 8c + 1/3 a 10c = 18c)
+    expect(resRodoSplit).toMatchObject({
+      ok: true,
+      dispatched: 4,
+      trips: 2,
+      totalCost: 18,
+      fullLoadTrips: 1,
+    });
+    expect(gRodoSplit.logistics.delivery.activeShipments).toHaveLength(2);
 
     const gFerro = createGame(LEVEL_2, 1);
     gFerro.phase = "playing";
     gFerro.rng = () => 0.99;
-    seedStoredPallets(gFerro, "lanterna", 3);
-    const resFerro = dispatchFromTerminal(gFerro, 0, "lanterna", 3, "ferroviario");
-    // 3 paletes no Ferroviário (cap 4) = 1 viagem = 14c
-    expect(resFerro).toMatchObject({ ok: true, dispatched: 3, trips: 1, totalCost: 14 });
+    seedStoredPallets(gFerro, "lanterna", 4);
+    const resFerro = dispatchFromTerminal(gFerro, 0, "lanterna", 4, "ferroviario");
+    // 4 paletes no Ferroviário (cap 5 = 80%) = 1 viagem cheia (14 * 0.8 = 11c)
+    expect(resFerro).toMatchObject({
+      ok: true,
+      dispatched: 4,
+      trips: 1,
+      totalCost: 11,
+      fullLoadTrips: 1,
+    });
     expect(gFerro.logistics.delivery.activeShipments).toHaveLength(1);
 
     // Paletes preparados pelo AGV 2 no embarque concedem -2s de trânsito e +2c/palete
@@ -347,5 +377,168 @@ describe("Terminal de Distribuição e escolha de modal na Fase 2", () => {
     expect(estOk.estimatedNetCoins).toBe(16);
     expect(estRisk.status).toBe("risk");
     expect(estLate.status).toBe("late");
+  });
+
+  it("empacota despacho misto multi-produto, aplica regra >=75% em todos os modais e evita última viagem vazia", () => {
+    // Regra >=75%: Aéreo 2/2 (21c), Rodo 3/3 (8c), Ferro 4/5 (11c), Marítimo 6/8 (6c).
+    expect(estimateTerminalDispatch("aeroviario", 1, 30, 40)).toMatchObject({
+      totalCost: 26,
+      hasFullLoad: false,
+    });
+    expect(estimateTerminalDispatch("aeroviario", 2, 30, 80)).toMatchObject({
+      totalCost: 21,
+      hasFullLoad: true,
+    });
+    expect(estimateTerminalDispatch("rodoviario", 2, 30, 52)).toMatchObject({
+      totalCost: 10,
+      hasFullLoad: false,
+    });
+    expect(estimateTerminalDispatch("rodoviario", 3, 30, 76)).toMatchObject({
+      totalCost: 8,
+      hasFullLoad: true,
+    });
+    expect(estimateTerminalDispatch("ferroviario", 3, 30, 76)).toMatchObject({
+      totalCost: 14,
+      hasFullLoad: false,
+    });
+    expect(estimateTerminalDispatch("ferroviario", 4, 30, 100)).toMatchObject({
+      totalCost: 11,
+      hasFullLoad: true,
+    });
+    expect(estimateTerminalDispatch("maritimo", 5, 50, 124)).toMatchObject({
+      totalCost: 8,
+      hasFullLoad: false,
+    });
+    expect(estimateTerminalDispatch("maritimo", 6, 50, 148)).toMatchObject({
+      totalCost: 6,
+      hasFullLoad: true,
+      costPerUnit: 1,
+    });
+
+    // Última viagem < 50% dispara aviso claro ao jogador antes de confirmar
+    const warnSplit = estimateTerminalDispatch("ferroviario", 6, 40, 140);
+    expect(warnSplit.tripLoads).toEqual([5, 1]);
+    expect(warnSplit.tripFullLoads).toEqual([true, false]);
+    expect(warnSplit.totalCost).toBe(25);
+    expect(warnSplit.emptyLastTripWarning).toContain("1/5");
+
+    // Despacho misto: 2 Lanternas + 1 Rádio + 3 Controles no Ferroviário (cap 5) => 2 viagens (5/5 cheia + 1/5)
+    const g = createGame(LEVEL_2, 2, 777);
+    g.phase = "playing";
+    g.rng = () => 0.99;
+    seedStoredPallets(g, "lanterna", 3);
+    seedStoredPallets(g, "radio", 2);
+    seedStoredPallets(g, "controle", 4);
+    g.logistics.delivery.warehouseOrders = [
+      makeOrder({ id: 201, product: "lanterna", quantity: 2, vip: false, timeLeft: 45, value: 52 }),
+      makeOrder({ id: 202, product: "radio", quantity: 1, vip: true, timeLeft: 25, value: 42 }),
+      makeOrder({ id: 203, product: "controle", quantity: 3, vip: false, timeLeft: 60, value: 76 }),
+    ];
+    g.logistics.delivery.flashObjective = {
+      id: 9,
+      kind: "ship_product",
+      title: "Expedir 2 Controles",
+      product: "controle",
+      current: 0,
+      target: 2,
+      timeLeft: 50,
+      total: 50,
+      bonusScore: 60,
+      bonusCoins: 20,
+    };
+
+    const res = dispatchFromTerminal(
+      g,
+      0,
+      [
+        { product: "lanterna", quantity: 2 },
+        { product: "radio", quantity: 1 },
+        { product: "controle", quantity: 3 },
+      ],
+      "ferroviario",
+    );
+    expect(res).toMatchObject({
+      ok: true,
+      dispatched: 6,
+      trips: 2,
+      totalCost: 25,
+      fullLoadTrips: 1,
+    });
+    expect(g.logistics.delivery.warehouseOrders).toHaveLength(0);
+    // Flash objective de Controle foi concluído dentro do despacho misto
+    expect(g.logistics.delivery.flashObjective).toBeNull();
+
+    const ships = g.logistics.delivery.activeShipments;
+    expect(ships).toHaveLength(2);
+    expect(ships[0]!.quantity).toBe(5);
+    expect(ships[0]!.fullLoad).toBe(true);
+    expect(ships[0]!.tripCost).toBe(11);
+    expect(ships[0]!.product).toBe("misto");
+    expect(ships[1]!.quantity).toBe(1);
+    expect(ships[1]!.fullLoad).toBe(false);
+    expect(ships[1]!.tripCost).toBe(14);
+
+    // Somando os produtos das duas viagens, confere exatamente 2L + 1R + 3C
+    const summed = { lanterna: 0, radio: 0, controle: 0 };
+    for (const sh of ships) {
+      for (const prod of ["lanterna", "radio", "controle"] as const) {
+        summed[prod] += sh.products[prod] ?? 0;
+      }
+    }
+    expect(summed).toEqual({ lanterna: 2, radio: 1, controle: 3 });
+
+    advance(g, 30);
+    expect(g.logistics.delivery.modalStats.onTime).toBe(6);
+    expect(g.stats.delivered).toBe(6);
+  });
+
+  it("escala valor e prazo por quantidade sem gerar pedidos impossíveis nas 3 ondas", () => {
+    expect(orderCargoValue({ vip: false, quantity: 1 })).toBe(28);
+    expect(orderCargoValue({ vip: false, quantity: 3 })).toBe(76);
+    expect(orderCargoValue({ vip: false, quantity: 6 })).toBe(148);
+    expect(orderCargoValue({ vip: true, quantity: 1 })).toBe(42);
+    expect(orderCargoValue({ vip: true, quantity: 3 })).toBe(110);
+
+    const dl1 = warehouseOrderDeadlineFor({ vip: false, quantity: 1, wave: 1 }, 2);
+    const dl3 = warehouseOrderDeadlineFor({ vip: false, quantity: 3, wave: 1 }, 2);
+    const dl6 = warehouseOrderDeadlineFor({ vip: false, quantity: 6, wave: 3 }, 2);
+    expect(dl3).toBeGreaterThan(dl1);
+    expect(dl3).toBeLessThan(dl1 * 3);
+    expect(dl6).toBeGreaterThan(warehouseOrderDeadlineFor({ vip: false, quantity: 1, wave: 3 }, 2));
+
+    // Em Onda 3 com estoque suficiente, gera pedidos maiores (até 6 unidades), mas nunca acima da oferta
+    const g = createGame(LEVEL_2, 2, 123);
+    g.phase = "playing";
+    g.time = 210;
+    g.logistics.delivery.wave = 3;
+    seedStoredPallets(g, "lanterna", 6);
+    seedStoredPallets(g, "radio", 6);
+    seedStoredPallets(g, "controle", 6);
+
+    const spawnedQtys: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      g.logistics.delivery.nextWarehouseOrderIn = 0.01;
+      const beforeIds = new Set(g.logistics.delivery.warehouseOrders.map((o) => o.id));
+      stepLogistics(g, 0.05, [{ ...EMPTY_INPUT }, { ...EMPTY_INPUT }]);
+      for (const o of g.logistics.delivery.warehouseOrders) {
+        if (!beforeIds.has(o.id)) spawnedQtys.push(o.quantity);
+      }
+      if (g.logistics.delivery.warehouseOrders.length >= 4) {
+        g.logistics.delivery.warehouseOrders.pop();
+      }
+    }
+    expect(spawnedQtys.length).toBeGreaterThanOrEqual(3);
+    expect(Math.max(...spawnedQtys)).toBeGreaterThanOrEqual(3);
+
+    // Sem estoque e sem caminhões no horizonte, stepWarehouseOrders não cria pedido impossível
+    const gDry = createGame(LEVEL_2, 2, 321);
+    gDry.phase = "playing";
+    gDry.logistics.cargo = [];
+    gDry.logistics.delivery.warehouseOrders = [];
+    gDry.logistics.delivery.supplierTruck.active = false;
+    gDry.logistics.delivery.supplierTruck.nextArriveIn = 120;
+    gDry.logistics.delivery.nextWarehouseOrderIn = 0.01;
+    stepLogistics(gDry, 0.05, [{ ...EMPTY_INPUT }, { ...EMPTY_INPUT }]);
+    expect(gDry.logistics.delivery.warehouseOrders).toHaveLength(0);
   });
 });

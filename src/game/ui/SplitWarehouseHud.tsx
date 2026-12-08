@@ -37,7 +37,11 @@ import {
 import { level2StarsFor } from "../sim/level2";
 import { FORK_LEVEL2_MIN, MODAL_COLORS, MODAL_ORDER } from "../sim/logistics";
 import type { ProductKind, TransportModal } from "../sim/types";
-import { expeditionComboMultiplier, orderCargoValue } from "../sim/warehouse";
+import {
+  expeditionComboMultiplier,
+  formatShipmentCargoLabel,
+  orderCargoValue,
+} from "../sim/warehouse";
 import {
   HALL,
   MODAL_STATIONS,
@@ -457,9 +461,7 @@ export function SplitWarehouseHud() {
                 activeShipments={activeShipments}
                 initialModal={selectedModal}
                 onClose={() => requestTerminalClose(vp.player)}
-                onDispatch={(product, quantity, modal) =>
-                  requestTerminalDispatch(vp.player, product, quantity, modal)
-                }
+                onDispatch={(lines, modal) => requestTerminalDispatch(vp.player, lines, modal)}
               />
             )}
             <EventEdgeArrowsHud slotIndex={vp.player} />
@@ -640,7 +642,8 @@ export function SplitWarehouseHud() {
             >
               <SplitModalIcon modal={sh.modal} />
               <span>
-                {sh.quantity}× {PRODUCT_LABEL[sh.product]} ({MODAL_NAMES[sh.modal]})
+                {formatShipmentCargoLabel(sh)} ({MODAL_NAMES[sh.modal]}
+                {sh.capacity ? ` ${sh.quantity}/${sh.capacity}` : ""})
               </span>
               {sh.delayed && <TriangleAlert className="h-2.5 w-2.5 text-destructive" />}
               <Clock className="h-2.5 w-2.5 text-muted-foreground" />

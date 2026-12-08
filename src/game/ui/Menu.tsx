@@ -3,10 +3,11 @@ import { SaveSlots } from "./SaveSlots";
 import { useUI as useTestUI } from "../store";
 import { Button } from "@/components/ui/button";
 import { Link } from "@tanstack/react-router";
-import { BookOpen, Gamepad2, Lock, Play, ScrollText, Users } from "lucide-react";
+import { BookOpen, Gamepad2, HelpCircle, Play, ScrollText, Users } from "lucide-react";
 import keyArt from "@/assets/key-art.jpg";
 import { initAudio, play } from "../audio";
 import { useUI } from "../store";
+import { DistributionGuideModal } from "./DistributionGuide";
 
 export function Menu() {
   const onlineStartDisabled = useUI(
@@ -19,6 +20,9 @@ export function Menu() {
   const selectedLevel = useUI((s) => s.selectedLevel);
   const trainedLevels = useUI((s) => s.trainedLevels);
   const openTutorial = useUI((s) => s.openTutorial);
+  const distributionGuideOpen = useUI((s) => s.distributionGuideOpen);
+  const openDistributionGuide = useUI((s) => s.openDistributionGuide);
+  const closeDistributionGuide = useUI((s) => s.closeDistributionGuide);
 
   const begin = () => {
     const st = useUI.getState();
@@ -97,6 +101,17 @@ export function Menu() {
           <Button variant="outline" className="btn-steel" onClick={howTo}>
             <BookOpen className="h-5 w-5" /> Referência rápida
           </Button>
+          <Button
+            variant="outline"
+            className="btn-steel"
+            onClick={() => {
+              initAudio();
+              play("click");
+              openDistributionGuide(false);
+            }}
+          >
+            <HelpCircle className="h-5 w-5" /> Guia de Distribuição
+          </Button>
           <Link to="/design" className="btn-steel">
             <ScrollText className="h-5 w-5" /> Documento de design
           </Link>
@@ -146,6 +161,7 @@ export function Menu() {
         </div>
       </div>
       <SaveSlots />
+      {distributionGuideOpen && <DistributionGuideModal onClose={closeDistributionGuide} />}
     </div>
   );
 }

@@ -100,6 +100,17 @@ describe("netcode", () => {
     };
     expect(decodeMessage(encodeMessage(termClose))).toEqual(termClose);
     expect(decodeMessage(encodeMessage(termDispatch))).toEqual(termDispatch);
+    const mixedDispatch = {
+      t: "term-dispatch" as const,
+      v: 2 as const,
+      lines: [
+        { product: "lanterna" as const, quantity: 2 },
+        { product: "controle" as const, quantity: 3 },
+      ],
+      modal: "ferroviario" as const,
+    };
+    expect(decodeMessage(encodeMessage(mixedDispatch))).toEqual(mixedDispatch);
+    expect(decodeMessage({ t: "term-dispatch", v: 2, lines: [], modal: "ferroviario" })).toBeNull();
     expect(
       decodeMessage({ t: "term-dispatch", product: "radio", quantity: 0, modal: "ferroviario" }),
     ).toBeNull();

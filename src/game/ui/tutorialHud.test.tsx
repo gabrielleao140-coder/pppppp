@@ -1,25 +1,41 @@
 import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
-import { AGV_PRICES } from "../fleet";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AGV_CAPACITIES, AGV_PRICES, AGV_SPEEDS } from "../fleet";
 import { readProgress } from "../progress";
 import { createGame } from "../sim/game";
 import { LEVEL_1 } from "../sim/level1";
 import { LEVEL_2 } from "../sim/level2";
+import { MODAL_ORDER, MODAL_SPECS } from "../sim/logistics";
 import {
   agvTutorialSummary,
   enableAgvTutorial,
   enableTraining,
   tutorialSummary,
 } from "../sim/tutorial";
-import { configureFleet } from "../sim/warehouse";
+import { configureFleet, fullLoadTripCost } from "../sim/warehouse";
 import { EMPTY_HUD, useUI } from "../store";
+import {
+  DistributionGuideModal,
+  buildModalComparisonRows,
+  formatCoinsPerUnit,
+} from "./DistributionGuide";
+import { DistributionTerminal } from "./DistributionTerminal";
 import { Hud } from "./Hud";
 import { HowTo } from "./HowTo";
 import { LogisticsHowTo } from "./LogisticsHowTo";
+import { Menu } from "./Menu";
 import { MenuSystems } from "./MenuSystems";
 import { TutorialHud } from "./TutorialHud";
 import { Workshop } from "./Workshop";
+
+vi.mock("@tanstack/react-router", () => ({
+  Link: ({ children, to, className }: { children?: unknown; to?: string; className?: string }) => (
+    <a href={to} className={className}>
+      {children as never}
+    </a>
+  ),
+}));
 
 function renderHtml(element: ReactElement): string {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -43,6 +59,8 @@ afterEach(() => {
     hud: EMPTY_HUD,
     trainingMode: false,
     trainedLevels: [false, false],
+    distributionGuideOpen: false,
+    paused: false,
     players: 1,
     screen: "menu",
   });
@@ -310,5 +328,161 @@ describe("HUD de treino, seleção de fases e referência rápida", () => {
       root.unmount();
     });
     host.remove();
+  });
+
+  it("guia de distribuição gera tabela dinâmica de MODAL_SPECS, abre por ? no Terminal sem pausar, e marca primeira visita", () => {
+    const rows = buildModalComparisonRows();
+    expect(rows).toHaveLength(MODAL_ORDER.length);
+    for (const r of rows) {
+      const spec = MODAL_SPECS[r.modal];
+      expect(r.tripCost).toBe(spec.cost);
+      expect(r.transitTime).toBe(spec.transitTime);
+      expect(r.capacity).toBe(spec.capacity);
+      expect(r.delayRiskPct).toBe(Math.round(spec.delayRisk * 100));
+      expect(r.delayExtra).toBe(spec.delayExtra);
+      expect(r.fullTripCost).toBe(fullLoadTripCost(spec.cost));
+    }
+
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    useUI.setState({ screen: "game", paused: false, trainingMode: false });
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const stock = {
+      lanterna: { product: "lanterna" as const, bloco: 1, portaPaletes: 0, embarque: 0, total: 1 },
+      radio: { product: "radio" as const, bloco: 4, portaPaletes: 0, embarque: 0, total: 4 },
+      controle: { product: "controle" as const, bloco: 2, portaPaletes: 0, embarque: 0, total: 2 },
+    };
+
+    act(() => {
+      root.render(
+        <DistributionTerminal
+          player={0}
+          stockSummary={stock}
+          orders={[
+            {
+              id: 1,
+              product: "controle",
+              quantity: 1,
+              fulfilled: 0,
+              timeLeft: 12,
+              total: 12,
+              vip: true,
+              wave: 2,
+              value: 42,
+            },
+          ]}
+          activeShipments={[]}
+          initialModal="rodoviario"
+          onClose={() => {}}
+          onDispatch={() => {}}
+        />,
+      );
+    });
+
+    // Primeiro acesso no jogo normal exibe aviso discreto sem abrir o guia à força
+    expect(host.textContent).toContain("Primeira vez aqui? Aperte ? para o guia");
+    expect(host.querySelector('[aria-label="Guia de Distribuição"]')).toBeNull();
+
+    // Apertar ? abre o guia, marca distributionGuideSeen e não pausa a partida normal
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "?" }));
+    });
+    const guideDialog = host.querySelector('[aria-label="Guia de Distribuição"]');
+    expect(guideDialog).not.toBeNull();
+    expect(useUI.getState().paused).toBe(false);
+    expect(useUI.getState().progress.distributionGuideSeen).toBe(true);
+    expect(readProgress().distributionGuideSeen).toBe(true);
+    const guideText = guideDialog?.textContent ?? "";
+    expect(guideText).toContain("4 rádios em 30 s");
+    expect(guideText).toContain("1 controle");
+    expect(guideText).toContain(formatCoinsPerUnit(rows[0]!.fullUnitCost));
+
+    // Navega seções por teclado (ArrowRight -> seção 2 destacada) e fecha por KeyQ
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { code: "ArrowRight" }));
+    });
+    expect(
+      host.querySelector('[data-guide-section="1"]')?.className.includes("border-primary"),
+    ).toBe(true);
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyQ" }));
+    });
+    expect(host.querySelector('[aria-label="Guia de Distribuição"]')).toBeNull();
+
+    act(() => {
+      root.unmount();
+    });
+    host.remove();
+  });
+
+  it("exibe passo do treino dentro do Terminal, colapsa TutorialHud para não tampar botões, e atualiza Menu e LogisticsHowTo", () => {
+    const g = createGame(LEVEL_2, 1, 8);
+    enableTraining(g, 1);
+    g.logistics.delivery.terminalUsers[0] = true;
+    const summary = tutorialSummary(g)!;
+    const activeStep = summary.steps[summary.stepIndex]!;
+
+    useUI.setState({
+      screen: "game",
+      trainingMode: true,
+      hud: {
+        ...EMPTY_HUD,
+        phase: "playing",
+        tutorial: summary,
+        logistics: {
+          mode: "warehouse",
+          stored: 4,
+          expedited: 0,
+          distributed: 0,
+          firstPerson: false,
+          pointerLocked: false,
+          forkHeight: null,
+          vehicleSpeed: null,
+          carriedProduct: null,
+          jackProduct: null,
+          aligned: false,
+          nearTerminal: true,
+          stamina: 1,
+          sprinting: false,
+          terminalUsers: [true],
+          stockSummary: {
+            lanterna: { product: "lanterna", bloco: 1, portaPaletes: 0, embarque: 0, total: 1 },
+            radio: { product: "radio", bloco: 4, portaPaletes: 0, embarque: 0, total: 4 },
+            controle: { product: "controle", bloco: 2, portaPaletes: 0, embarque: 0, total: 2 },
+          },
+          splitActive: false,
+          playerHuds: [],
+          minimap: null,
+          wave: 1,
+          waveName: "Treino",
+          waveBannerT: 0,
+          expeditionCombo: 0,
+          coopActive: false,
+          coopCount: 0,
+          supplierTruck: null,
+          warehouseOrders: [],
+          flashObjective: null,
+        },
+      },
+    });
+
+    const hudHtml = renderHtml(<Hud />);
+    expect(hudHtml).toContain(activeStep.title);
+    expect(hudHtml).toContain("Pular treino");
+
+    const logisticsHowToHtml = renderHtml(<LogisticsHowTo level={1} />);
+    expect(logisticsHowToHtml).toContain("Guia do Sistema de Distribuição");
+    expect(logisticsHowToHtml).toContain(`${AGV_CAPACITIES[2]} paletes`);
+    expect(logisticsHowToHtml).toContain(`${AGV_SPEEDS[3].toFixed(1).replace(".", ",")} m/s`);
+
+    const menuHtml = renderHtml(<Menu />);
+    expect(menuHtml).toContain("Guia de Distribuição");
+
+    const modalHtml = renderHtml(<DistributionGuideModal onClose={() => {}} />);
+    expect(modalHtml).toContain("Comparativo dos 4 Modais");
+    expect(modalHtml).toContain("Frete cheio (−20%)");
   });
 });

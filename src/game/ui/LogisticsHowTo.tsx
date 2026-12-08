@@ -1,7 +1,8 @@
 import { ArrowLeft, Play } from "lucide-react";
 import { initAudio, play } from "../audio";
-import { AGV_PRICES } from "../fleet";
+import { AGV_CAPACITIES, AGV_PRICES, AGV_SPEEDS } from "../fleet";
 import { useUI } from "../store";
+import { DistributionGuideContent } from "./DistributionGuide";
 import { Button } from "@/components/ui/button";
 
 const CONTENT = [
@@ -24,12 +25,12 @@ const CONTENT = [
         "A paleteira abastece a base e a empilhadeira (garfo > 0,9 m com R/F no J1 ou Numpad8/5 · Roda · ]/[ no J2) ergue ao nível 2. Quando os dois colaboram no mesmo corredor ou carga, o time ganha bônus coop!",
       ],
       [
-        "4 · Terminal de Distribuição e Modais",
-        "Na zona Expedição, interaja com o Terminal (E no J1 | Numpad2, L ou clique dir. no J2) para ver o estoque, escolher quantidade e modal (Rodoviário, Ferroviário, Aéreo ou Marítimo). Em 2P local, o J1 navega com W/S, A/D, 1–4, E e fecha em Q/⌫; o J2 usa Mouse, Setas e Numpad. Esc fecha.",
+        "4 · Terminal de Distribuição e Carga Mista",
+        "Na Expedição, abra o Terminal (E no J1 | Numpad2, L ou clique dir. no J2) para montar remessas com um ou vários produtos juntos (carga mista). Em 2P local, o J1 navega com W/S, A/D, 1–4, E e fecha com Q/⌫; aperte ? no painel para ver o guia completo.",
       ],
       [
-        "5 · Prazo, Custo e Risco de Atraso",
-        "Aéreo é rápido e caro; Marítimo é barato e lento; Rodoviário e Ferroviário equilibram custo e capacidade. Estourar o prazo gera penalidade e atraso reduz lucro; o AGV 2 (nível 3) adianta paletes no Embarque para cortar −2s e render +2 coins.",
+        "5 · Semáforo, Frete Cheio e Embarque",
+        "Compare o trânsito (tempo de viagem) com o prazo do pedido pelo semáforo (Verde/Amarelo/Vermelho). Preencher ≥75% da capacidade ativa Frete Cheio (−20% no custo da viagem); paletes no Embarque cortam −2 s e rendem +2 coins.",
       ],
       [
         "6 · AGVs nos Corredores e Óleo",
@@ -41,7 +42,7 @@ const CONTENT = [
       ],
       [
         "8 · Frota AGV e Painel (C)",
-        `Comprada na Oficina Kaizen após 3★ na Fase 1 (a partir de ${AGV_PRICES[1]} coins): o AGV 1 leva paletes do Recebimento até a pré-armazenagem (3 vagas na entrada de cada setor, sem pontuar); você conclui a armazenagem na vaga certa para ganhar pontos, coins e cooperação. No Nv. 3, o AGV 2 leva paletes já armazenados ao Embarque. No painel "C", E / Numpad2 alterna a rota.`,
+        `Comprada na Oficina Kaizen após 3★ na Fase 1 (Nv.1 ${AGV_PRICES[1]} coins: 1 AGV · ${AGV_CAPACITIES[1]} palete a ${AGV_SPEEDS[1].toFixed(1).replace(".", ",")} m/s; Nv.2 ${AGV_PRICES[2]} coins: ${AGV_CAPACITIES[2]} paletes a ${AGV_SPEEDS[2].toFixed(1).replace(".", ",")} m/s; Nv.3 ${AGV_PRICES[3]} coins: 2 AGVs a ${AGV_SPEEDS[3].toFixed(1).replace(".", ",")} m/s). O AGV 1 leva do Recebimento à pré-armazenagem; você armazena na vaga certa para pontuar. No Nv.3, o AGV 2 leva paletes armazenados ao Embarque (−2 s e +2 coins). No Painel AGV (C), E / Numpad2 alterna a rota.`,
       ],
     ],
   },
@@ -57,9 +58,9 @@ const PHASE2_CONTROLS: [string, string, string][] = [
   ["Garfo subir / descer", "R / F", "Numpad 8 / 5 · Roda (ou ] / [)"],
   ["Câmera cabine / 3ª", "C", "Numpad 7"],
   [
-    "Terminal (nav / ok / fechar)",
-    "W/S · A/D · 1–4 · E · Q/⌫",
-    "Mouse · ↑↓←→ · N4/N6 · N1 · N2/Esc",
+    "Terminal (nav / ok / guia)",
+    "W/S · A/D · 1–4 · E · ? · Q/⌫",
+    "Mouse · ↑↓←→ · N4/N6 · N1 · ? · N2/Esc",
   ],
 ];
 
@@ -89,6 +90,12 @@ export function LogisticsHowTo({ level }: { level: number }) {
           </div>
           {level === 1 && (
             <>
+              <div className="mt-5 rounded-md border border-border bg-background/60 p-4">
+                <h3 className="mb-2 font-display text-xl font-black uppercase text-primary">
+                  Guia do Sistema de Distribuição
+                </h3>
+                <DistributionGuideContent />
+              </div>
               <div className="mt-5 overflow-x-auto rounded-md border border-border bg-background/60 p-4">
                 <h3 className="font-display text-xl font-black uppercase text-primary">
                   Controles da Fase 2 · 2 jogadores no mesmo teclado

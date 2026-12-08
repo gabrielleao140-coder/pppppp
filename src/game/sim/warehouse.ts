@@ -8,7 +8,7 @@ import {
 } from "./difficulty";
 import { notice } from "./evolution";
 import type { Game } from "./game";
-import { PRODUCT_LABEL, PRODUCTS } from "./items";
+import { PRODUCT_BLOCK_LETTER, PRODUCT_LABEL, PRODUCTS } from "./items";
 import {
   MODAL_LABEL,
   MODAL_ORDER,
@@ -18,7 +18,15 @@ import {
   type LogisticsState,
   type StorageSlot,
 } from "./logistics";
-import type { Player, PlayerInput, ProductKind, TransportModal } from "./types";
+import {
+  normalizeTerminalDispatch,
+  type DispatchLine,
+  type Player,
+  type PlayerInput,
+  type ProductKind,
+  type TerminalPreviewSnapshot,
+  type TransportModal,
+} from "./types";
 import {
   AGV_CONTROL,
   AGV_ROUTE_OPTIONS,
@@ -91,8 +99,11 @@ export interface ShipmentUnit {
 export interface ModalShipment {
   id: number;
   modal: TransportModal;
-  product: ProductKind;
+  product: ProductKind | "misto";
+  products: Partial<Record<ProductKind, number>>;
   quantity: number;
+  capacity: number;
+  fullLoad: boolean;
   owner: number;
   units: ShipmentUnit[];
   cargoIds: number[];
@@ -109,6 +120,20 @@ export interface ModalShipment {
   toZ: number;
 }
 
+export function formatShipmentCargoLabel(sh: {
+  product: ProductKind | "misto";
+  products?: Partial<Record<ProductKind, number>>;
+  quantity: number;
+}): string {
+  if (sh.product !== "misto") {
+    return `${sh.quantity}× ${PRODUCT_LABEL[sh.product]}`;
+  }
+  const parts = PRODUCTS.filter((p) => (sh.products?.[p] ?? 0) > 0).map(
+    (p) => `${sh.products![p]}${PRODUCT_BLOCK_LETTER[p]}`,
+  );
+  return parts.length > 0 ? parts.join(" + ") : `${sh.quantity}× Misto`;
+}
+
 export interface ModalDispatchStats {
   onTime: number;
   delayed: number;
@@ -118,9 +143,17 @@ export interface ModalDispatchStats {
 
 export interface TerminalDispatchEstimate {
   modal: TransportModal;
+  quantity: number;
   trips: number;
+  tripLoads: number[];
+  tripFullLoads: boolean[];
+  tripCosts: number[];
   tripCost: number;
   totalCost: number;
+  costPerUnit: number;
+  fullLoadTrips: number;
+  hasFullLoad: boolean;
+  emptyLastTripWarning: string | null;
   transitTime: number;
   worstCaseEta: number;
   delayRisk: number;
@@ -209,6 +242,8 @@ export interface WarehouseRun {
   nextShipmentId: number;
   modalStats: ModalDispatchStats;
   terminalUsers: boolean[];
+  terminalPreviewByPlayer: (TerminalPreviewSnapshot | null)[];
+  lastDispatchAdvice: { player: number; text: string; timeLeft: number } | null;
 }
 
 const near = (ax: number, az: number, bx: number, bz: number, r: number) =>
@@ -238,7 +273,8 @@ function createAgvUnit(index: number, route: AgvRouteOption): AGV {
 
 export function orderCargoValue(order: Pick<WarehouseOrder, "vip" | "quantity" | "value">): number {
   if (typeof order.value === "number" && Number.isFinite(order.value)) return order.value;
-  return order.vip ? 42 : order.quantity >= 2 ? 52 : 28;
+  const qty = Math.max(1, Math.floor(order.quantity));
+  return order.vip ? 42 + (qty - 1) * 34 : 28 + (qty - 1) * 24;
 }
 
 export function createWarehouseRun(g: Game): WarehouseRun {
@@ -287,6 +323,8 @@ export function createWarehouseRun(g: Game): WarehouseRun {
     nextShipmentId: 1,
     modalStats: { onTime: 0, delayed: 0, netCoins: 0, penalties: 0 },
     terminalUsers: g.players.map(() => false),
+    terminalPreviewByPlayer: g.players.map(() => null),
+    lastDispatchAdvice: null,
   };
 }
 
@@ -298,17 +336,58 @@ export function selectWarehouseModal(g: Game, modal: TransportModal): boolean {
   return true;
 }
 
+export function isFullLoadTrip(load: number, capacity: number): boolean {
+  if (capacity <= 0 || load <= 0) return false;
+  return load * 4 >= capacity * 3;
+}
+
+export function fullLoadTripCost(baseCost: number): number {
+  return Math.round(baseCost * 0.8);
+}
+
 export function estimateTerminalDispatch(
   modal: TransportModal,
-  quantity: number,
+  quantityOrLines: number | DispatchLine[],
   deadlineLeft: number | null,
   estimatedGrossCoins: number,
   stagedAvailable = 0,
 ): TerminalDispatchEstimate {
   const spec = MODAL_SPECS[modal];
-  const qty = Math.max(1, Math.floor(quantity));
+  const rawQty =
+    typeof quantityOrLines === "number"
+      ? quantityOrLines
+      : quantityOrLines.reduce((sum, l) => sum + Math.max(0, Math.floor(l.quantity)), 0);
+  const qty = Math.max(1, Math.floor(rawQty));
   const trips = Math.max(1, Math.ceil(qty / spec.capacity));
-  const totalCost = trips * spec.cost;
+
+  const tripLoads: number[] = [];
+  const tripFullLoads: boolean[] = [];
+  const tripCosts: number[] = [];
+  let remaining = qty;
+  let totalCost = 0;
+  let fullLoadTrips = 0;
+  const discountedCost = fullLoadTripCost(spec.cost);
+
+  for (let t = 0; t < trips; t++) {
+    const load = Math.min(spec.capacity, remaining);
+    remaining -= load;
+    const full = isFullLoadTrip(load, spec.capacity);
+    const cost = full ? discountedCost : spec.cost;
+    tripLoads.push(load);
+    tripFullLoads.push(full);
+    tripCosts.push(cost);
+    totalCost += cost;
+    if (full) fullLoadTrips++;
+  }
+
+  const lastLoad = tripLoads[tripLoads.length - 1] ?? 0;
+  let emptyLastTripWarning: string | null = null;
+  if (trips > 1 && lastLoad * 2 < spec.capacity) {
+    emptyLastTripWarning = `Última viagem muito vazia (${lastLoad}/${spec.capacity}): reduza itens ou troque o modal`;
+  } else if (trips === 1 && spec.capacity >= 5 && lastLoad * 5 < spec.capacity * 2) {
+    emptyLastTripWarning = `Ocupação baixa (${lastLoad}/${spec.capacity}): modal menor pode sair mais barato`;
+  }
+
   const stagedUsed = Math.min(qty, Math.max(0, Math.floor(stagedAvailable)));
   const stagedBonusTime = stagedUsed > 0 ? 2 : 0;
   const stagedBonusCoins = stagedUsed * 2;
@@ -324,9 +403,17 @@ export function estimateTerminalDispatch(
           : "ok";
   return {
     modal,
+    quantity: qty,
     trips,
-    tripCost: spec.cost,
+    tripLoads,
+    tripFullLoads,
+    tripCosts,
+    tripCost: tripCosts[0] ?? spec.cost,
     totalCost,
+    costPerUnit: Math.round((totalCost / qty) * 10) / 10,
+    fullLoadTrips,
+    hasFullLoad: fullLoadTrips > 0,
+    emptyLastTripWarning,
     transitTime,
     worstCaseEta,
     delayRisk: spec.delayRisk,
@@ -361,21 +448,56 @@ export interface DispatchResult {
   dispatched: number;
   trips: number;
   totalCost: number;
+  fullLoadTrips?: number;
 }
 
-/** Expede cargas reais armazenadas a partir do Terminal de Distribuição. */
+/** Expede cargas reais armazenadas (um produto ou despacho misto) a partir do Terminal de Distribuição. */
+export function dispatchFromTerminal(
+  g: Game,
+  playerId: number,
+  lines: DispatchLine[],
+  modal: TransportModal,
+): DispatchResult;
 export function dispatchFromTerminal(
   g: Game,
   playerId: number,
   product: ProductKind,
   requestedQuantity: number,
   modal: TransportModal,
+): DispatchResult;
+export function dispatchFromTerminal(
+  g: Game,
+  playerId: number,
+  linesOrProduct: DispatchLine[] | ProductKind,
+  modalOrQuantity: TransportModal | number,
+  maybeModal?: TransportModal,
 ): DispatchResult {
+  const normalized = Array.isArray(linesOrProduct)
+    ? normalizeTerminalDispatch({
+        lines: linesOrProduct,
+        modal: modalOrQuantity as TransportModal,
+      })
+    : normalizeTerminalDispatch({
+        product: linesOrProduct,
+        quantity: Number(modalOrQuantity),
+        modal: maybeModal as TransportModal,
+      });
+  const { lines, modal } = normalized;
+
   if (g.level.mode !== "warehouse") {
     return { ok: false, reason: "Terminal indisponível", dispatched: 0, trips: 0, totalCost: 0 };
   }
   if (!MODAL_ORDER.includes(modal)) {
     return { ok: false, reason: "Modal inválido", dispatched: 0, trips: 0, totalCost: 0 };
+  }
+  if (lines.length === 0) {
+    return {
+      ok: false,
+      reason: "Selecione ao menos 1 palete para expedir",
+      dispatched: 0,
+      trips: 0,
+      totalCost: 0,
+    };
   }
 
   const s = g.logistics;
@@ -384,72 +506,77 @@ export function dispatchFromTerminal(
   const station = MODAL_STATIONS[modal];
   d.selectedModal = modal;
 
-  // Prioriza paletes já preparados no embarque (AGV 2) e depois FEFO em Bloco/Porta-paletes.
-  const stagedCandidates = s.cargo
-    .filter(
-      (c) => !c.holder && c.size === "palete" && c.product === product && c.status === "embarque",
-    )
-    .sort((a, b) => a.deadline - b.deadline || a.id - b.id);
+  // Seleciona por produto: embarque (AGV 2) primeiro, depois FEFO em Bloco/Porta-paletes.
+  const chosenMeta: { cargo: LogisticsCargo; wasStaged: boolean }[] = [];
+  const chosenByProduct = new Map<ProductKind, number>();
+  let stagedCount = 0;
 
-  const storedCandidates = s.cargo
-    .filter(
-      (c) =>
-        !c.holder &&
-        c.size === "palete" &&
-        c.product === product &&
-        c.status === "armazenado" &&
-        c.slot >= 0,
-    )
-    .sort((a, b) => a.deadline - b.deadline || a.id - b.id);
+  for (const line of lines) {
+    const stagedCandidates = s.cargo
+      .filter(
+        (c) =>
+          !c.holder && c.size === "palete" && c.product === line.product && c.status === "embarque",
+      )
+      .sort((a, b) => a.deadline - b.deadline || a.id - b.id);
 
-  const pool = [...stagedCandidates, ...storedCandidates];
-  const qty = Math.min(Math.max(1, Math.floor(requestedQuantity)), pool.length);
+    const storedCandidates = s.cargo
+      .filter(
+        (c) =>
+          !c.holder &&
+          c.size === "palete" &&
+          c.product === line.product &&
+          c.status === "armazenado" &&
+          c.slot >= 0,
+      )
+      .sort((a, b) => a.deadline - b.deadline || a.id - b.id);
+
+    const pool = [...stagedCandidates, ...storedCandidates];
+    const take = Math.min(line.quantity, pool.length);
+    if (take <= 0) continue;
+
+    chosenByProduct.set(line.product, (chosenByProduct.get(line.product) ?? 0) + take);
+    for (let idx = 0; idx < take; idx++) {
+      const c = pool[idx]!;
+      const wasStaged = c.status === "embarque";
+      if (wasStaged) stagedCount++;
+      if (c.slot >= 0) {
+        const slot = s.slots[c.slot];
+        if (slot && slot.cargo === c.id) slot.cargo = -1;
+        c.slot = -1;
+      }
+      c.holder = null;
+      c.stagingSlot = -1;
+      c.modal = modal;
+      c.status = "em_transito";
+      c.cooldown = 0;
+      c.x = TERMINAL_STAGING.x;
+      c.z = TERMINAL_STAGING.z;
+      c.y = 0.35;
+      chosenMeta.push({ cargo: c, wasStaged });
+    }
+  }
+
+  const qty = chosenMeta.length;
   if (qty <= 0) {
-    notice(
-      g,
-      `Sem estoque armazenado de ${PRODUCT_LABEL[product]}`,
-      TERMINAL_POINT.x,
-      TERMINAL_POINT.z,
-      false,
-    );
+    const reason =
+      lines.length === 1
+        ? `Sem estoque armazenado de ${PRODUCT_LABEL[lines[0]!.product]}`
+        : "Sem estoque armazenado para os produtos selecionados";
+    notice(g, reason, TERMINAL_POINT.x, TERMINAL_POINT.z, false);
     return {
       ok: false,
-      reason: `Sem estoque armazenado de ${PRODUCT_LABEL[product]}`,
+      reason,
       dispatched: 0,
       trips: 0,
       totalCost: 0,
     };
   }
 
-  const chosen = pool.slice(0, qty);
-  let stagedCount = 0;
-
-  // Libera os paletes das vagas reais e posiciona na saída do terminal em trânsito.
-  const chosenMeta: { cargo: LogisticsCargo; wasStaged: boolean }[] = [];
-  for (const c of chosen) {
-    const wasStaged = c.status === "embarque";
-    if (wasStaged) stagedCount++;
-    if (c.slot >= 0) {
-      const slot = s.slots[c.slot];
-      if (slot && slot.cargo === c.id) slot.cargo = -1;
-      c.slot = -1;
-    }
-    c.holder = null;
-    c.stagingSlot = -1;
-    c.modal = modal;
-    c.status = "em_transito";
-    c.cooldown = 0;
-    c.x = TERMINAL_STAGING.x;
-    c.z = TERMINAL_STAGING.z;
-    c.y = 0.35;
-    chosenMeta.push({ cargo: c, wasStaged });
-  }
-
-  // Vincula cada unidade expedida aos pedidos ativos (VIP primeiro, menor prazo primeiro).
+  // Vincula cada unidade expedida aos pedidos ativos do seu produto (VIP primeiro, menor prazo primeiro).
   const allUnits: { unit: ShipmentUnit; wasStaged: boolean }[] = [];
   for (const { cargo, wasStaged } of chosenMeta) {
     const matchingOrder = d.warehouseOrders
-      .filter((o) => o.product === product && o.fulfilled < o.quantity)
+      .filter((o) => o.product === cargo.product && o.fulfilled < o.quantity)
       .sort((a, b) => (b.vip ? 1 : 0) - (a.vip ? 1 : 0) || a.timeLeft - b.timeLeft)[0];
 
     if (matchingOrder) {
@@ -462,7 +589,7 @@ export function dispatchFromTerminal(
         unit: {
           orderId: matchingOrder.id,
           cargoId: cargo.id,
-          product,
+          product: cargo.product,
           vip: matchingOrder.vip,
           value: unitVal,
           basePoints: matchingOrder.vip ? 45 : 30,
@@ -479,7 +606,7 @@ export function dispatchFromTerminal(
         unit: {
           orderId: -1,
           cargoId: cargo.id,
-          product,
+          product: cargo.product,
           vip: false,
           value: 22,
           basePoints: 20,
@@ -489,9 +616,21 @@ export function dispatchFromTerminal(
     }
   }
 
-  // Divide automaticamente em viagens de acordo com a capacidade do modal.
+  // Prioriza unidades mais urgentes e cargas de embarque nas primeiras viagens.
+  allUnits.sort(
+    (a, b) =>
+      a.unit.deadlineLeft - b.unit.deadlineLeft ||
+      (b.wasStaged ? 1 : 0) - (a.wasStaged ? 1 : 0) ||
+      a.unit.cargoId - b.unit.cargoId,
+  );
+
+  // Empacota viagens de acordo com a capacidade do modal; viagens >=75% cheias ganham -20% no custo.
   const trips = Math.ceil(allUnits.length / spec.capacity);
   let delayedTrips = 0;
+  let totalCost = 0;
+  let fullLoadTrips = 0;
+  const discountedCost = fullLoadTripCost(spec.cost);
+
   for (let t = 0; t < trips; t++) {
     const slice = allUnits.slice(t * spec.capacity, (t + 1) * spec.capacity);
     const units = slice.map((e) => e.unit);
@@ -504,17 +643,32 @@ export function dispatchFromTerminal(
     const delayExtra = delayed ? spec.delayExtra : 0;
     const totalTime = Math.max(3, spec.transitTime - stagedBonusTime) + delayExtra;
     const totalValue = units.reduce((sum, u) => sum + u.value, 0);
+    const fullLoad = isFullLoadTrip(units.length, spec.capacity);
+    const tripCost = fullLoad ? discountedCost : spec.cost;
+    totalCost += tripCost;
+    if (fullLoad) fullLoadTrips++;
+
+    const productsMap: Partial<Record<ProductKind, number>> = {};
+    for (const u of units) {
+      productsMap[u.product] = (productsMap[u.product] ?? 0) + 1;
+    }
+    const distinctProducts = Object.keys(productsMap) as ProductKind[];
+    const shipmentProduct: ProductKind | "misto" =
+      distinctProducts.length === 1 ? distinctProducts[0]! : "misto";
 
     d.activeShipments.push({
       id: d.nextShipmentId++,
       modal,
-      product,
+      product: shipmentProduct,
+      products: productsMap,
       quantity: units.length,
+      capacity: spec.capacity,
+      fullLoad,
       owner: playerId,
       units,
       cargoIds,
       totalValue,
-      tripCost: spec.cost,
+      tripCost,
       stagedBonusCoins,
       timeLeft: totalTime,
       totalTime,
@@ -527,21 +681,25 @@ export function dispatchFromTerminal(
     });
   }
 
-  if (
-    d.flashObjective &&
-    d.flashObjective.kind === "ship_product" &&
-    d.flashObjective.product === product
-  ) {
-    d.flashObjective.current += qty;
-    completeFlashObjectiveLocal(g);
+  if (d.flashObjective && d.flashObjective.kind === "ship_product" && d.flashObjective.product) {
+    const shippedTargetProd = chosenByProduct.get(d.flashObjective.product) ?? 0;
+    if (shippedTargetProd > 0) {
+      d.flashObjective.current += shippedTargetProd;
+      completeFlashObjectiveLocal(g);
+    }
   }
 
-  const totalCost = trips * spec.cost;
-  const bonusTxt = stagedCount > 0 ? " · bônus AGV" : "";
+  const productList = Array.from(chosenByProduct.entries());
+  const summaryLabel =
+    productList.length === 1
+      ? `${productList[0]![1]}× ${PRODUCT_LABEL[productList[0]![0]]}`
+      : `${qty}× misto`;
+  const bonusTxt =
+    (fullLoadTrips > 0 ? " · frete cheio −20%" : "") + (stagedCount > 0 ? " · bônus AGV" : "");
   if (delayedTrips > 0) {
     notice(
       g,
-      `${MODAL_LABEL[modal]}: ${qty}× ${PRODUCT_LABEL[product]} saiu com imprevisto (+${spec.delayExtra}s)${bonusTxt}`,
+      `${MODAL_LABEL[modal]}: ${summaryLabel} saiu com imprevisto (+${spec.delayExtra}s)${bonusTxt}`,
       TERMINAL_POINT.x,
       TERMINAL_POINT.z,
       false,
@@ -549,15 +707,39 @@ export function dispatchFromTerminal(
   } else {
     notice(
       g,
-      `Expedido: ${qty}× ${PRODUCT_LABEL[product]} via ${MODAL_LABEL[modal]} (${trips} viagem · ${totalCost}c)${bonusTxt}`,
+      `Expedido: ${summaryLabel} via ${MODAL_LABEL[modal]} (${trips} ${trips === 1 ? "viagem" : "viagens"} · ${totalCost}c)${bonusTxt}`,
       TERMINAL_POINT.x,
       TERMINAL_POINT.z,
       true,
     );
   }
 
+  const matchedUnitDeadlines = allUnits
+    .map((e) => e.unit)
+    .filter((u) => u.orderId >= 0)
+    .map((u) => u.deadlineLeft);
+  const minLinkedDeadline =
+    matchedUnitDeadlines.length > 0 ? Math.min(...matchedUnitDeadlines) : null;
+  const estTransitTime = Math.max(3, spec.transitTime - (stagedCount > 0 ? 2 : 0));
+  const lastTripLoad = ((allUnits.length - 1) % spec.capacity) + 1;
+  if (minLinkedDeadline !== null && estTransitTime > minLinkedDeadline) {
+    d.lastDispatchAdvice = {
+      player: playerId,
+      text: `${MODAL_LABEL[modal]} (${estTransitTime}s) passa do prazo (${Math.max(1, Math.ceil(minLinkedDeadline))}s): use modal mais rápido`,
+      timeLeft: 6,
+    };
+  } else if (lastTripLoad * 2 < spec.capacity) {
+    d.lastDispatchAdvice = {
+      player: playerId,
+      text: `${lastTripLoad}/${spec.capacity}: o frete sai caro por unidade — junte mais carga ou use modal menor`,
+      timeLeft: 6,
+    };
+  } else {
+    d.lastDispatchAdvice = null;
+  }
+
   g.events.push({ type: "transport", modal });
-  return { ok: true, dispatched: qty, trips, totalCost };
+  return { ok: true, dispatched: qty, trips, totalCost, fullLoadTrips };
 }
 
 export function stepModalShipments(g: Game, dt: number) {
@@ -651,9 +833,11 @@ export function stepModalShipments(g: Game, dt: number) {
 
     const station = MODAL_STATIONS[sh.modal];
     if (delayedCount === 0) {
+      const eventProduct =
+        sh.product === "misto" ? (sh.units[0]?.product ?? "lanterna") : sh.product;
       g.events.push({
         type: "deliver",
-        product: sh.product,
+        product: eventProduct,
         points: totalPoints,
         combo: Math.max(1, d.expeditionCombo),
         vip: sh.units.some((u) => u.vip),
@@ -1161,21 +1345,26 @@ export function warehouseWorker(g: Game, p: Player, input: PlayerInput, _dt: num
   const w = s.workers[p.id];
   if (!w || w.vehicle === "empilhadeira") return false;
 
-  // Garante tamanho do vetor terminalUsers igual ao número de jogadores.
+  // Garante tamanho dos vetores de terminal igual ao número de jogadores.
   while (d.terminalUsers.length <= p.id) d.terminalUsers.push(false);
+  while (d.terminalPreviewByPlayer.length <= p.id) d.terminalPreviewByPlayer.push(null);
 
   if (d.terminalUsers[p.id]) {
     p.vel.x = 0;
     p.vel.z = 0;
     p.moving = false;
+    if (input.modalSelect) d.selectedModal = input.modalSelect;
+    if (input.terminalPreview) {
+      d.terminalPreviewByPlayer[p.id] = {
+        lines: input.terminalPreview.lines.map((l) => ({ ...l })),
+        modal: input.terminalPreview.modal,
+        selectedOrderId: input.terminalPreview.selectedOrderId ?? null,
+      };
+      d.selectedModal = input.terminalPreview.modal;
+    }
     if (input.terminalDispatch) {
-      dispatchFromTerminal(
-        g,
-        p.id,
-        input.terminalDispatch.product,
-        input.terminalDispatch.quantity,
-        input.terminalDispatch.modal,
-      );
+      const norm = normalizeTerminalDispatch(input.terminalDispatch);
+      dispatchFromTerminal(g, p.id, norm.lines, norm.modal);
     }
     if (input.terminalClose || input.interactPressed || input.contextPressed) {
       d.terminalUsers[p.id] = false;
@@ -1185,13 +1374,8 @@ export function warehouseWorker(g: Game, p: Player, input: PlayerInput, _dt: num
 
   // Permite expedição mesmo se o fechamento chegou quase junto ao comando de rede.
   if (input.terminalDispatch && isNearTerminal(p)) {
-    dispatchFromTerminal(
-      g,
-      p.id,
-      input.terminalDispatch.product,
-      input.terminalDispatch.quantity,
-      input.terminalDispatch.modal,
-    );
+    const norm = normalizeTerminalDispatch(input.terminalDispatch);
+    dispatchFromTerminal(g, p.id, norm.lines, norm.modal);
     return true;
   }
 
@@ -1592,39 +1776,123 @@ function stepAgvs(g: Game, dt: number) {
   }
 }
 
+export function terminalPreviewWarning(g: Game, playerId = 0): string | null {
+  const s = g.logistics;
+  const d = s.delivery;
+  const preview = d.terminalPreviewByPlayer[playerId];
+  const modal = preview?.modal ?? d.selectedModal;
+  const spec = MODAL_SPECS[modal];
+  if (!spec) return null;
+
+  const lines = preview?.lines.filter((l) => l.quantity > 0) ?? [];
+  const totalQty = lines.reduce((sum, l) => sum + Math.max(0, Math.floor(l.quantity)), 0);
+  if (totalQty <= 0) {
+    // Sem linhas montadas ainda: verifica se o modal selecionado ultrapassa algum pedido ativo.
+    const urgentOrder = [...d.warehouseOrders].sort((a, b) => a.timeLeft - b.timeLeft)[0];
+    if (urgentOrder && spec.transitTime > urgentOrder.timeLeft) {
+      return `${MODAL_LABEL[modal]} (${spec.transitTime}s) passa do prazo (${Math.max(1, Math.ceil(urgentOrder.timeLeft))}s)`;
+    }
+    return null;
+  }
+
+  let matchedDeadline: number | null = null;
+  const simOrders = d.warehouseOrders.map((o) => ({ ...o }));
+  for (const line of lines) {
+    for (let i = 0; i < line.quantity; i++) {
+      const match = simOrders
+        .filter((o) => o.product === line.product && o.fulfilled < o.quantity)
+        .sort((a, b) => (b.vip ? 1 : 0) - (a.vip ? 1 : 0) || a.timeLeft - b.timeLeft)[0];
+      if (match) {
+        match.fulfilled++;
+        matchedDeadline =
+          matchedDeadline === null ? match.timeLeft : Math.min(matchedDeadline, match.timeLeft);
+      }
+    }
+  }
+
+  const est = estimateTerminalDispatch(modal, lines, matchedDeadline, 0, 0);
+  if (est.status === "late" && matchedDeadline !== null) {
+    return `${MODAL_LABEL[modal]} (${est.transitTime}s) passa do prazo (${Math.max(1, Math.ceil(matchedDeadline))}s)`;
+  }
+  const lastLoad = est.tripLoads[est.tripLoads.length - 1] ?? 0;
+  if (lastLoad * 2 < spec.capacity) {
+    return `${lastLoad}/${spec.capacity}: o frete sai caro por unidade`;
+  }
+  return null;
+}
+
 export function stepWarehouseRun(g: Game, dt: number) {
+  const d = g.logistics.delivery;
+  if (d.lastDispatchAdvice) {
+    d.lastDispatchAdvice.timeLeft -= dt;
+    if (d.lastDispatchAdvice.timeLeft <= 0) d.lastDispatchAdvice = null;
+  }
   if (!g.training) {
     stepAgvs(g, dt);
+    stepModalShipments(g, dt);
+    return;
+  }
+  if (d.activeShipments.length > 0) {
     stepModalShipments(g, dt);
   }
 }
 
-export function warehouseHint(g: Game, p: Player, localControls = false): string | null {
+export function warehouseHintDetail(
+  g: Game,
+  p: Player,
+  localControls = false,
+): { text: string; tone: "info" | "warn" } | null {
   const s = g.logistics;
   const d = s.delivery;
   const keyIdx = localControls ? 0 : p.id;
   const key = interactionKey(keyIdx);
   if (d.terminalUsers[p.id]) {
+    const warn = terminalPreviewWarning(g, p.id);
+    if (warn) return { text: warn, tone: "warn" };
     if (g.players.length === 2 && !localControls) {
-      return p.id === 0
-        ? "Terminal aberto · [W/S] prod · [A/D] qtd · [1–4] modal · [E] expedir · [Q/⌫/Esc] fechar"
-        : "Terminal aberto · Mouse/[↑↓] prod · [←→] qtd · [N4/N6] modal · [N1/Enter] expedir · [N2/Esc] fechar";
+      return {
+        text:
+          p.id === 0
+            ? "Terminal aberto · [W/S] prod · [A/D] qtd · [1–4] modal · [E] expedir · [Q/⌫/Esc] fechar"
+            : "Terminal aberto · Mouse/[↑↓] prod · [←→] qtd · [N4/N6] modal · [N1/Enter] expedir · [N2/Esc] fechar",
+        tone: "info",
+      };
     }
-    return "Terminal de Distribuição aberto · [1–4] modal · [Enter] expedir · [Esc] fechar";
+    return {
+      text: "Terminal de Distribuição aberto · [1–4] modal · [Enter] expedir · [Esc] fechar",
+      tone: "info",
+    };
+  }
+  if (
+    d.lastDispatchAdvice &&
+    d.lastDispatchAdvice.timeLeft > 0 &&
+    d.lastDispatchAdvice.player === p.id
+  ) {
+    return { text: d.lastDispatchAdvice.text, tone: "warn" };
   }
   if (near(p.pos.x, p.pos.z, TERMINAL_POINT.x, TERMINAL_POINT.z, 2.2)) {
-    return `[${key}] Abrir Terminal de Distribuição`;
+    return { text: `[${key}] Abrir Terminal de Distribuição`, tone: "info" };
   }
   if (near(p.pos.x, p.pos.z, AGV_CONTROL.x, AGV_CONTROL.z, 2.0)) {
     if (d.agvLevel <= 0) {
-      return "Painel AGV (C) · Faça 3★ na Fase 1 e compre na Oficina Kaizen";
+      return {
+        text: "Painel AGV (C) · Faça 3★ na Fase 1 e compre na Oficina Kaizen",
+        tone: "info",
+      };
     }
     const route = AGV_ROUTE_OPTIONS[d.agvRoute] ?? AGV_ROUTE_OPTIONS[0];
     const mult = route.speedMult
       .toFixed(2)
       .replace(/\.?0+$/, "")
       .replace(".", ",");
-    return `Painel AGV (C) · [${key}] Trocar rota · Atual: ${route.name} (×${mult}, ${route.riskLabel})`;
+    return {
+      text: `Painel AGV (C) · [${key}] Trocar rota · Atual: ${route.name} (×${mult}, ${route.riskLabel})`,
+      tone: "info",
+    };
   }
   return null;
+}
+
+export function warehouseHint(g: Game, p: Player, localControls = false): string | null {
+  return warehouseHintDetail(g, p, localControls)?.text ?? null;
 }

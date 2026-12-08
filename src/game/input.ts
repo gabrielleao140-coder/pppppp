@@ -1,8 +1,10 @@
 // Keyboard + gamepad → one PlayerInput per player per frame.
 import type {
+  DispatchLine,
   PlayerInput,
   ProductKind,
   TerminalDispatchRequest,
+  TerminalPreviewSnapshot,
   TransportModal,
 } from "./sim/types";
 
@@ -80,6 +82,7 @@ const pressed = new Set<string>();
 let queuedModalSelect: TransportModal | undefined;
 const queuedTerminalClose = new Set<number>();
 const queuedTerminalDispatch = new Map<number, TerminalDispatchRequest>();
+const queuedTerminalPreview = new Map<number, TerminalPreviewSnapshot>();
 let mouseX = 0;
 let mouseY = 0;
 let mousePickPressed = false;
@@ -97,13 +100,43 @@ export function requestTerminalClose(player = 0) {
   queuedTerminalClose.add(player);
 }
 
+export function reportTerminalPreview(player: number, preview: TerminalPreviewSnapshot) {
+  queuedTerminalPreview.set(player, {
+    lines: preview.lines.map((l) => ({ ...l })),
+    modal: preview.modal,
+    selectedOrderId: preview.selectedOrderId ?? null,
+  });
+}
+
+export function requestTerminalDispatch(
+  player: number,
+  lines: DispatchLine[],
+  modal: TransportModal,
+): void;
 export function requestTerminalDispatch(
   player: number,
   product: ProductKind,
   quantity: number,
   modal: TransportModal,
+): void;
+export function requestTerminalDispatch(
+  player: number,
+  linesOrProduct: DispatchLine[] | ProductKind,
+  modalOrQuantity: TransportModal | number,
+  maybeModal?: TransportModal,
 ) {
-  queuedTerminalDispatch.set(player, { product, quantity, modal });
+  if (Array.isArray(linesOrProduct)) {
+    queuedTerminalDispatch.set(player, {
+      lines: linesOrProduct,
+      modal: modalOrQuantity as TransportModal,
+    });
+    return;
+  }
+  queuedTerminalDispatch.set(player, {
+    product: linesOrProduct,
+    quantity: Number(modalOrQuantity),
+    modal: maybeModal as TransportModal,
+  });
 }
 
 export function modalFromKeys(p: Set<string>): TransportModal | undefined {
@@ -334,12 +367,15 @@ export function readInputs(playerCount: number, options?: ReadInputsOptions): Pl
     if (queuedTerminalClose.has(i)) inp.terminalClose = true;
     const queuedDispatch = queuedTerminalDispatch.get(i);
     if (queuedDispatch) inp.terminalDispatch = queuedDispatch;
+    const queuedPreview = queuedTerminalPreview.get(i);
+    if (queuedPreview) inp.terminalPreview = queuedPreview;
     out.push(inp);
   }
   const modalSelect = queuedModalSelect ?? modalFromKeys(pressed);
   queuedModalSelect = undefined;
   queuedTerminalClose.clear();
   queuedTerminalDispatch.clear();
+  queuedTerminalPreview.clear();
 
   const mouseTargetIdx = splitTwoPlayers ? 1 : 0;
   const mouseTarget = out[mouseTargetIdx];
@@ -388,6 +424,7 @@ export function clearPressed() {
   queuedModalSelect = undefined;
   queuedTerminalClose.clear();
   queuedTerminalDispatch.clear();
+  queuedTerminalPreview.clear();
   mouseX = 0;
   mouseY = 0;
   resetMouseActions();

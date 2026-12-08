@@ -192,7 +192,7 @@ describe("Treinos jogáveis (Fases 1, 2 e 3)", () => {
     expect(g.phase).toBe("playing");
   });
 
-  it("Treino 2 (Armazém) cobre recebimento, bloco, nível 2 na empilhadeira, FEFO e Terminal de Distribuição", () => {
+  it("Treino 2 (Armazém) cobre recebimento, bloco, nível 2, FEFO e os 6 passos guiados de distribuição", () => {
     const g = createGame(LEVEL_2, 1, 2);
     const st = enableTraining(g, 1);
 
@@ -244,22 +244,114 @@ describe("Treinos jogáveis (Fases 1, 2 e 3)", () => {
     advance(g, 0.1);
     expect(currentStepId(g)).toBe("wh_open_terminal");
 
-    // 5. Abrir o Terminal de Distribuição na zona Expedição.
-    expect(s.delivery.warehouseOrders.length).toBe(1);
+    // 5. Abrir o Terminal de Distribuição na zona Expedição (prepara pedidos VIP + 4x Rádio e estoque).
+    expect(s.delivery.warehouseOrders.length).toBeGreaterThanOrEqual(2);
     const openSummary = tutorialSummary(g);
     expect(openSummary?.steps[openSummary.stepIndex]?.title).toContain("Terminal");
     expect(tutorialTarget(g)?.x).toBe(TERMINAL_POINT.x);
     expect(tutorialTarget(g)?.z).toBe(TERMINAL_POINT.z);
     s.delivery.terminalUsers[0] = true;
     advance(g, 0.1);
-    expect(currentStepId(g)).toBe("wh_dispatch_modal");
+    expect(currentStepId(g)).toBe("wh_dist_read_order");
 
-    // 6. Expedir via modal no Terminal de Distribuição.
-    const dispatchSummary = tutorialSummary(g);
-    expect(dispatchSummary?.steps[dispatchSummary.stepIndex]?.title).toContain("Terminal");
-    expect(tutorialTarget(g)?.x).toBe(TERMINAL_POINT.x);
-    s.delivery.delivered += 1;
-    advance(g, 0.1);
+    // Tempo parado sem agir não avança o passo de distribuição.
+    advance(g, 5);
+    expect(currentStepId(g)).toBe("wh_dist_read_order");
+
+    // (a) Ler pedido: selecionar pedido urgente de Controle (VIP).
+    step(g, 1 / 30, [
+      {
+        ...emptyInput(),
+        terminalPreview: {
+          lines: [{ product: "controle", quantity: 1 }],
+          modal: "rodoviario",
+          selectedOrderId: st.dist.urgentOrderId,
+        },
+      },
+    ]);
+    expect(currentStepId(g)).toBe("wh_dist_traffic_light");
+
+    // (b) Semáforo: alternar modais para observar trânsito × prazo.
+    step(g, 1 / 30, [
+      {
+        ...emptyInput(),
+        terminalPreview: {
+          lines: [{ product: "controle", quantity: 1 }],
+          modal: "maritimo",
+          selectedOrderId: st.dist.urgentOrderId,
+        },
+      },
+    ]);
+    expect(currentStepId(g)).toBe("wh_dist_compare_modals");
+
+    // (c) Comparar caso urgente (Aéreo) e grande/folgado (Ferroviário).
+    step(g, 1 / 30, [
+      {
+        ...emptyInput(),
+        terminalPreview: {
+          lines: [{ product: "controle", quantity: 1 }],
+          modal: "aeroviario",
+          selectedOrderId: st.dist.urgentOrderId,
+        },
+      },
+    ]);
+    expect(currentStepId(g)).toBe("wh_dist_compare_modals");
+    step(g, 1 / 30, [
+      {
+        ...emptyInput(),
+        terminalPreview: {
+          lines: [{ product: "radio", quantity: 4 }],
+          modal: "ferroviario",
+          selectedOrderId: st.dist.largeOrderId,
+        },
+      },
+    ]);
+    expect(currentStepId(g)).toBe("wh_dist_mixed_cargo");
+
+    // (d) Remessa mista com 2 produtos na mesma viagem.
+    step(g, 1 / 30, [
+      {
+        ...emptyInput(),
+        terminalPreview: {
+          lines: [
+            { product: "radio", quantity: 2 },
+            { product: "controle", quantity: 1 },
+          ],
+          modal: "ferroviario",
+          selectedOrderId: null,
+        },
+      },
+    ]);
+    expect(currentStepId(g)).toBe("wh_dist_full_load");
+
+    // (e) Ocupação >=75% e Frete Cheio (-20%): 4/5 no Ferroviário.
+    step(g, 1 / 30, [
+      {
+        ...emptyInput(),
+        terminalPreview: {
+          lines: [{ product: "radio", quantity: 4 }],
+          modal: "ferroviario",
+          selectedOrderId: st.dist.largeOrderId,
+        },
+      },
+    ]);
+    expect(currentStepId(g)).toBe("wh_dist_confirm_track");
+
+    // (f) Confirmar expedição e acompanhar a viagem em trânsito até concluir o treino.
+    step(g, 1 / 30, [
+      {
+        ...emptyInput(),
+        terminalDispatch: {
+          lines: [{ product: "radio", quantity: 4 }],
+          modal: "ferroviario",
+        },
+      },
+    ]);
+    expect(s.delivery.activeShipments.length).toBeGreaterThan(0);
+    expect(tutorialTarget(g)?.label).toContain("trânsito");
+    expect(st.done).toBe(false);
+
+    advance(g, 1.8);
     expect(st.done).toBe(true);
     expect(g.score).toBe(0);
     expect(g.extra.coins).toBe(0);

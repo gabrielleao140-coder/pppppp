@@ -37,3 +37,4 @@
 - [x] Escolha de modal (rodoviário, ferroviário, aéreo e marítimo) absorvida pela Fase 2 e remoção da Fase 3 com migração de saves
 - [x] Calibração das metas de estrelas da Fase 2 ([630, 1120, 1540] em dupla) com exibição das metas na tela
 - [x] Sistema de perfis de save independentes no navegador (até 6 saves, migração automática, exportação/importação com checksum e seletor "Quem vai jogar?")
+- [x] Capacidades dos modais (2/3/5/8), pedidos maiores viáveis por onda, despacho misto multi-produto no Terminal e desconto de frete cheio (−20%)

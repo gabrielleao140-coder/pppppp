@@ -5,11 +5,13 @@ import {
   Coins,
   Flashlight,
   Gamepad2,
+  HelpCircle,
   Minus,
   Monitor,
   Plane,
   Plus,
   Radio,
+  RotateCcw,
   Send,
   Ship,
   TrainFront,
@@ -19,6 +21,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { reportTerminalPreview } from "../input";
 import { MODAL_NAMES } from "../levels";
 import {
   PRODUCT_BLOCK_LETTER,
@@ -33,9 +36,15 @@ import {
   MODAL_SPECS,
   type WarehouseStockSummary,
 } from "../sim/logistics";
-import type { ProductKind, TransportModal } from "../sim/types";
-import { estimateTerminalDispatch, orderCargoValue, type WarehouseOrder } from "../sim/warehouse";
-import type { ModalShipmentHud } from "../store";
+import type { DispatchLine, ProductKind, TransportModal } from "../sim/types";
+import {
+  estimateTerminalDispatch,
+  formatShipmentCargoLabel,
+  orderCargoValue,
+  type WarehouseOrder,
+} from "../sim/warehouse";
+import { useUI, type ModalShipmentHud } from "../store";
+import { DistributionGuideOverlay } from "./DistributionGuide";
 
 function ModalGlyph({
   modal,
@@ -74,8 +83,10 @@ export interface DistributionTerminalProps {
   activeShipments: ModalShipmentHud[];
   initialModal: TransportModal;
   onClose: () => void;
-  onDispatch: (product: ProductKind, quantity: number, modal: TransportModal) => void;
+  onDispatch: (lines: DispatchLine[], modal: TransportModal) => void;
 }
+
+type BasketMap = Record<ProductKind, number>;
 
 export function DistributionTerminal({
   player,
@@ -89,8 +100,10 @@ export function DistributionTerminal({
   onClose,
   onDispatch,
 }: DistributionTerminalProps) {
-  const defaultProduct = useMemo<ProductKind>(() => {
-    const urgent = [...orders].sort((a, b) => a.timeLeft - b.timeLeft)[0];
+  const initialFocus = useMemo<ProductKind>(() => {
+    const urgent = [...orders].sort(
+      (a, b) => (b.vip ? 1 : 0) - (a.vip ? 1 : 0) || a.timeLeft - b.timeLeft,
+    )[0];
     if (urgent && stockSummary[urgent.product].total > 0) return urgent.product;
     for (const p of PRODUCTS) {
       if (stockSummary[p].total > 0) return p;
@@ -98,99 +111,197 @@ export function DistributionTerminal({
     return urgent?.product ?? "lanterna";
   }, [orders, stockSummary]);
 
-  const [product, setProduct] = useState<ProductKind>(defaultProduct);
-  const [quantity, setQuantity] = useState<number>(1);
-  const [modal, setModal] = useState<TransportModal>(initialModal);
-
-  const available = stockSummary[product]?.total ?? 0;
-  const stagedAvailable = stockSummary[product]?.embarque ?? 0;
-  const clampedQty = available > 0 ? Math.max(1, Math.min(quantity, available)) : 0;
-
-  // Pedido ativo mais urgente para o produto selecionado (usado na comparação de prazo e valor).
-  const matchingOrders = useMemo(
-    () =>
-      orders
-        .filter((o) => o.product === product && o.fulfilled < o.quantity)
-        .sort((a, b) => (b.vip ? 1 : 0) - (a.vip ? 1 : 0) || a.timeLeft - b.timeLeft),
-    [orders, product],
-  );
-  const primaryOrder = matchingOrders[0] ?? null;
-
-  const estimatedGrossCoins = useMemo(() => {
-    if (clampedQty <= 0) return 0;
-    let rem = clampedQty;
-    let gross = 0;
-    for (const o of matchingOrders) {
-      if (rem <= 0) break;
-      const need = Math.max(0, o.quantity - o.fulfilled);
-      const take = Math.min(rem, need);
-      const unitValue = Math.round(orderCargoValue(o) / Math.max(1, o.quantity));
-      gross += take * unitValue;
-      rem -= take;
+  const initialBasket = useMemo<BasketMap>(() => {
+    const b: BasketMap = { lanterna: 0, radio: 0, controle: 0 };
+    const urgent = [...orders].sort(
+      (a, b) => (b.vip ? 1 : 0) - (a.vip ? 1 : 0) || a.timeLeft - b.timeLeft,
+    )[0];
+    if (urgent && stockSummary[urgent.product].total > 0) {
+      const need = Math.max(1, urgent.quantity - urgent.fulfilled);
+      b[urgent.product] = Math.min(need, stockSummary[urgent.product].total);
+      return b;
     }
-    if (rem > 0) gross += rem * 18;
-    return gross;
-  }, [clampedQty, matchingOrders]);
+    for (const p of PRODUCTS) {
+      if (stockSummary[p].total > 0) {
+        b[p] = 1;
+        return b;
+      }
+    }
+    return b;
+  }, [orders, stockSummary]);
 
-  const deadlineLeft = primaryOrder ? primaryOrder.timeLeft : null;
+  const [cursorProduct, setCursorProduct] = useState<ProductKind>(initialFocus);
+  const [basket, setBasket] = useState<BasketMap>(initialBasket);
+  const [modal, setModal] = useState<TransportModal>(initialModal);
+  const [selectedOrderId, setSelectedOrderId] = useState<number | null>(null);
+  const [dismissedFirstNotice, setDismissedFirstNotice] = useState(false);
+
+  const guideOpen = useUI((s) => s.distributionGuideOpen);
+  const openGuide = useUI((s) => s.openDistributionGuide);
+  const closeGuide = useUI((s) => s.closeDistributionGuide);
+  const markGuideSeen = useUI((s) => s.markDistributionGuideSeen);
+  const distributionGuideSeen = useUI((s) => Boolean(s.progress.distributionGuideSeen));
+  const tut = useUI((s) => s.hud.tutorial);
+  const trainingMode = useUI((s) => s.trainingMode || Boolean(s.hud.tutorial));
+  const activeTutorialStep = tut && !tut.done ? tut.steps[tut.stepIndex] : undefined;
+
+  useEffect(() => {
+    return () => {
+      if (useUI.getState().distributionGuideOpen) {
+        useUI.getState().closeDistributionGuide();
+      }
+    };
+  }, []);
+
+  const clampedBasket = useMemo<BasketMap>(
+    () => ({
+      lanterna: Math.max(0, Math.min(basket.lanterna, stockSummary.lanterna.total)),
+      radio: Math.max(0, Math.min(basket.radio, stockSummary.radio.total)),
+      controle: Math.max(0, Math.min(basket.controle, stockSummary.controle.total)),
+    }),
+    [basket, stockSummary],
+  );
+
+  const lines = useMemo<DispatchLine[]>(
+    () =>
+      PRODUCTS.filter((p) => clampedBasket[p] > 0).map((p) => ({
+        product: p,
+        quantity: clampedBasket[p],
+      })),
+    [clampedBasket],
+  );
+
+  const totalSelected = useMemo(() => lines.reduce((sum, l) => sum + l.quantity, 0), [lines]);
+
+  const stagedAvailable = useMemo(
+    () =>
+      PRODUCTS.reduce(
+        (sum, p) => sum + Math.min(clampedBasket[p], stockSummary[p]?.embarque ?? 0),
+        0,
+      ),
+    [clampedBasket, stockSummary],
+  );
+
+  // Simula o vínculo real das unidades selecionadas aos pedidos (VIP primeiro, menor prazo primeiro).
+  const orderPreview = useMemo(() => {
+    if (totalSelected <= 0) {
+      const urgent = [...orders].sort(
+        (a, b) => (b.vip ? 1 : 0) - (a.vip ? 1 : 0) || a.timeLeft - b.timeLeft,
+      )[0];
+      return {
+        estimatedGrossCoins: 28,
+        deadlineLeft: urgent ? urgent.timeLeft : null,
+        matchedOrderIds: new Set<number>(),
+      };
+    }
+
+    const simulated = orders.map((o) => ({ ...o }));
+    let gross = 0;
+    let minDeadline: number | null = null;
+    const matchedOrderIds = new Set<number>();
+
+    for (const line of lines) {
+      for (let i = 0; i < line.quantity; i++) {
+        const match = simulated
+          .filter((o) => o.product === line.product && o.fulfilled < o.quantity)
+          .sort((a, b) => (b.vip ? 1 : 0) - (a.vip ? 1 : 0) || a.timeLeft - b.timeLeft)[0];
+        if (match) {
+          match.fulfilled++;
+          matchedOrderIds.add(match.id);
+          const unitVal = Math.max(
+            1,
+            Math.round(orderCargoValue(match) / Math.max(1, match.quantity)),
+          );
+          gross += unitVal;
+          minDeadline =
+            minDeadline === null ? match.timeLeft : Math.min(minDeadline, match.timeLeft);
+        } else {
+          gross += 22;
+        }
+      }
+    }
+    return { estimatedGrossCoins: gross, deadlineLeft: minDeadline, matchedOrderIds };
+  }, [lines, orders, totalSelected]);
 
   const estimates = useMemo(() => {
-    const qtyForEstimate = Math.max(1, clampedQty);
-    const grossForEstimate = clampedQty > 0 ? estimatedGrossCoins : 28;
+    const qtyForEst = Math.max(1, totalSelected);
+    const grossForEst = orderPreview.estimatedGrossCoins;
+    const dl = orderPreview.deadlineLeft;
     return {
       rodoviario: estimateTerminalDispatch(
         "rodoviario",
-        qtyForEstimate,
-        deadlineLeft,
-        grossForEstimate,
+        qtyForEst,
+        dl,
+        grossForEst,
         stagedAvailable,
       ),
       ferroviario: estimateTerminalDispatch(
         "ferroviario",
-        qtyForEstimate,
-        deadlineLeft,
-        grossForEstimate,
+        qtyForEst,
+        dl,
+        grossForEst,
         stagedAvailable,
       ),
       aeroviario: estimateTerminalDispatch(
         "aeroviario",
-        qtyForEstimate,
-        deadlineLeft,
-        grossForEstimate,
+        qtyForEst,
+        dl,
+        grossForEst,
         stagedAvailable,
       ),
-      maritimo: estimateTerminalDispatch(
-        "maritimo",
-        qtyForEstimate,
-        deadlineLeft,
-        grossForEstimate,
-        stagedAvailable,
-      ),
+      maritimo: estimateTerminalDispatch("maritimo", qtyForEst, dl, grossForEst, stagedAvailable),
     };
-  }, [clampedQty, deadlineLeft, estimatedGrossCoins, stagedAvailable]);
+  }, [orderPreview, stagedAvailable, totalSelected]);
 
   const selectedEstimate = estimates[modal];
 
+  // Sincroniza prévia de remessa/modal com a simulação (tutorial passo a passo e avisos).
+  useEffect(() => {
+    reportTerminalPreview(player, { lines, modal, selectedOrderId });
+  }, [lines, modal, player, selectedOrderId]);
+
+  const setProductQty = (p: ProductKind, nextQty: number) => {
+    const avail = stockSummary[p]?.total ?? 0;
+    const clamped = Math.max(0, Math.min(avail, Math.floor(nextQty)));
+    setBasket((prev) => ({ ...prev, [p]: clamped }));
+  };
+
   const handleSelectOrder = (order: WarehouseOrder) => {
-    setProduct(order.product);
+    setSelectedOrderId(order.id);
+    setCursorProduct(order.product);
     const avail = stockSummary[order.product]?.total ?? 0;
-    const remaining = Math.max(1, order.quantity - order.fulfilled);
-    setQuantity(avail > 0 ? Math.min(remaining, avail) : 1);
+    const need = Math.max(1, order.quantity - order.fulfilled);
+    setBasket((prev) => {
+      const cur = Math.min(prev[order.product], avail);
+      const next = cur >= need ? cur : Math.min(avail, need);
+      return { ...prev, [order.product]: next };
+    });
   };
 
   const handleConfirm = () => {
-    if (clampedQty <= 0) return;
-    onDispatch(product, clampedQty, modal);
+    if (totalSelected <= 0) return;
+    if (!trainingMode && !distributionGuideSeen) markGuideSeen();
+    onDispatch(lines, modal);
+  };
+
+  const handleClose = () => {
+    if (!trainingMode && !distributionGuideSeen) markGuideSeen();
+    onClose();
   };
 
   // Navegação por teclado isolada por jogador no modo 2P local; 1P/online mantém 1-4 + Enter.
   useEffect(() => {
     const stepProduct = (delta: number) => {
-      const idx = PRODUCTS.indexOf(product);
-      const next = PRODUCTS[(idx + PRODUCTS.length + delta) % PRODUCTS.length] ?? PRODUCTS[0];
-      const nextAvail = stockSummary[next]?.total ?? 0;
-      setProduct(next);
-      setQuantity((prev) => (nextAvail > 0 ? Math.max(1, Math.min(prev, nextAvail)) : 1));
+      const idx = PRODUCTS.indexOf(cursorProduct);
+      const next = PRODUCTS[(idx + PRODUCTS.length + delta) % PRODUCTS.length] ?? PRODUCTS[0]!;
+      setCursorProduct(next);
+    };
+    const adjustCursorQty = (delta: number) => {
+      const avail = stockSummary[cursorProduct]?.total ?? 0;
+      setBasket((prev) => ({
+        ...prev,
+        [cursorProduct]: Math.max(0, Math.min(avail, prev[cursorProduct] + delta)),
+      }));
     };
     const stepModal = (delta: number) => {
       const idx = MODAL_ORDER.indexOf(modal);
@@ -198,9 +309,14 @@ export function DistributionTerminal({
       if (next) setModal(next);
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (guideOpen) return;
+      if (e.key === "?" || e.code === "KeyH" || e.code === "F1") {
+        e.preventDefault();
+        if (!e.repeat) openGuide(true);
+        return;
+      }
       if (twoPlayerLocal) {
         if (player === 0) {
-          // J1: apenas teclado esquerdo (W/S produto, A/D quantidade, 1–4 modal, E confirma, Q/Backspace fecha)
           if (e.code === "KeyW") {
             e.preventDefault();
             if (!e.repeat) stepProduct(-1);
@@ -209,10 +325,10 @@ export function DistributionTerminal({
             if (!e.repeat) stepProduct(1);
           } else if (e.code === "KeyA") {
             e.preventDefault();
-            setQuantity((q) => Math.max(1, q - 1));
+            adjustCursorQty(-1);
           } else if (e.code === "KeyD") {
             e.preventDefault();
-            setQuantity((q) => (available > 0 ? Math.min(available, q + 1) : 1));
+            adjustCursorQty(1);
           } else if (e.code === "Digit1") {
             e.preventDefault();
             setModal("rodoviario");
@@ -227,15 +343,14 @@ export function DistributionTerminal({
             setModal("maritimo");
           } else if (e.code === "KeyE") {
             e.preventDefault();
-            if (!e.repeat && clampedQty > 0) onDispatch(product, clampedQty, modal);
+            if (!e.repeat && totalSelected > 0) handleConfirm();
           } else if (e.code === "KeyQ" || e.code === "Backspace") {
             e.preventDefault();
-            if (!e.repeat) onClose();
+            if (!e.repeat) handleClose();
           }
           return;
         }
         if (player === 1) {
-          // J2: setas + numpad / alternativas (↑/↓ produto, ←/→ qtd, N4/N6 ou ,/. modal, N1/K/Enter confirma, N2/L/Backspace fecha)
           if (e.code === "ArrowUp") {
             e.preventDefault();
             if (!e.repeat) stepProduct(-1);
@@ -244,10 +359,10 @@ export function DistributionTerminal({
             if (!e.repeat) stepProduct(1);
           } else if (e.code === "ArrowLeft") {
             e.preventDefault();
-            setQuantity((q) => Math.max(1, q - 1));
+            adjustCursorQty(-1);
           } else if (e.code === "ArrowRight") {
             e.preventDefault();
-            setQuantity((q) => (available > 0 ? Math.min(available, q + 1) : 1));
+            adjustCursorQty(1);
           } else if (e.code === "Numpad4" || e.code === "Comma") {
             e.preventDefault();
             if (!e.repeat) stepModal(-1);
@@ -261,10 +376,10 @@ export function DistributionTerminal({
             (e.code === "Enter" && !(e.target instanceof HTMLButtonElement))
           ) {
             e.preventDefault();
-            if (!e.repeat && clampedQty > 0) onDispatch(product, clampedQty, modal);
+            if (!e.repeat && totalSelected > 0) handleConfirm();
           } else if (e.code === "Numpad2" || e.code === "KeyL" || e.code === "Backspace") {
             e.preventDefault();
-            if (!e.repeat) onClose();
+            if (!e.repeat) handleClose();
           }
           return;
         }
@@ -284,24 +399,29 @@ export function DistributionTerminal({
         e.preventDefault();
         setModal("maritimo");
       } else if (e.key === "Enter" && !(e.target instanceof HTMLButtonElement)) {
-        if (clampedQty > 0) {
+        if (totalSelected > 0) {
           e.preventDefault();
-          onDispatch(product, clampedQty, modal);
+          handleConfirm();
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
-    available,
-    clampedQty,
     compact,
+    cursorProduct,
+    distributionGuideSeen,
+    guideOpen,
+    lines,
+    markGuideSeen,
     modal,
     onClose,
     onDispatch,
+    openGuide,
     player,
-    product,
     stockSummary,
+    totalSelected,
+    trainingMode,
     twoPlayerLocal,
   ]);
 
@@ -314,7 +434,7 @@ export function DistributionTerminal({
       className={`${j1KeyboardOnly ? "pointer-events-none" : "pointer-events-auto"} plate flex flex-col overflow-hidden rounded-lg border-2 border-primary/80 bg-background/95 shadow-2xl backdrop-blur-sm ${
         compact
           ? "absolute inset-2 z-20 max-h-[calc(100%-1rem)] text-[11px]"
-          : "fixed left-1/2 top-1/2 z-30 max-h-[90vh] w-[min(94vw,46rem)] -translate-x-1/2 -translate-y-1/2 text-xs"
+          : "fixed left-1/2 top-1/2 z-30 max-h-[90vh] w-[min(95vw,49rem)] -translate-x-1/2 -translate-y-1/2 text-xs"
       }`}
       role="dialog"
       aria-label="Terminal de Distribuição"
@@ -327,9 +447,7 @@ export function DistributionTerminal({
             Terminal de Distribuição
           </span>
           {playerName && (
-            <span className="rounded bg-background/80 px-1.5 py-0.5 text-[10px] font-bold text-foreground">
-              {playerName}
-            </span>
+            <span className="text-[11px] font-bold text-foreground">· {playerName}</span>
           )}
         </div>
         <div className="flex items-center gap-2">
@@ -338,11 +456,21 @@ export function DistributionTerminal({
               ? player === 0
                 ? "W/S prod · A/D qtd · 1–4 modal · E expedir · Q/⌫ fecha"
                 : "Mouse/↑↓ prod · ←→ qtd · N4/N6 modal · N1/Enter expedir"
-              : "Simulação ativa · Esc fecha"}
+              : "Monte a carga mista · 1–4 modal · Esc fecha"}
           </span>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => openGuide(true)}
+            aria-label="Abrir guia de distribuição"
+            title="Guia de Distribuição (?)"
+            className="btn-steel flex items-center gap-1 rounded px-2 py-1 text-[11px] font-bold text-primary"
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
+            <span>?</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleClose}
             aria-label="Fechar terminal"
             className="btn-steel flex items-center gap-1 rounded px-2 py-1 text-[11px] font-bold"
           >
@@ -352,80 +480,165 @@ export function DistributionTerminal({
         </div>
       </div>
 
-      {/* Corpo com scroll se necessário em telas menores */}
+      {/* Passo ativo do treino guiado sempre visível dentro do Terminal */}
+      {tut && activeTutorialStep && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-primary/50 bg-primary/15 px-3 py-1.5 text-[11px]">
+          <div className="min-w-0 flex-1">
+            <span className="font-display font-black uppercase text-primary">
+              Passo {Math.min(tut.stepIndex + 1, tut.totalSteps)}/{tut.totalSteps} ·{" "}
+              {activeTutorialStep.title}:
+            </span>{" "}
+            <span className="font-semibold text-foreground">{activeTutorialStep.text}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Aviso discreto na primeira abertura no jogo normal */}
+      {!trainingMode && !distributionGuideSeen && !dismissedFirstNotice && (
+        <div className="flex items-center justify-between gap-2 border-b border-primary/40 bg-primary/10 px-3 py-1.5 text-[11px]">
+          <span className="font-semibold text-foreground">
+            Primeira vez aqui? Aperte <b className="text-primary">?</b> para o guia
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => openGuide(true)}
+              className="btn-steel rounded px-2 py-0.5 text-[10px] font-bold text-primary"
+            >
+              Ver guia
+            </button>
+            <button
+              type="button"
+              aria-label="Dispensar dica do guia"
+              onClick={() => {
+                setDismissedFirstNotice(true);
+                markGuideSeen();
+              }}
+              className="text-[10px] font-semibold text-muted-foreground hover:text-foreground"
+            >
+              Fechar
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Corpo */}
       <div className={`flex flex-1 flex-col gap-2.5 overflow-y-auto ${compact ? "p-2" : "p-3"}`}>
-        {/* Estoque armazenado + Pedidos ativos */}
+        {/* Remessa Mista (Estoque) + Pedidos Ativos */}
         <div className={`grid gap-2 ${compact ? "grid-cols-1" : "grid-cols-1 md:grid-cols-2"}`}>
-          {/* Estoque Real por Produto e Setor */}
           <section className="rounded-md border border-border/80 bg-secondary/35 p-2">
-            <div className="mb-1.5 flex items-center justify-between">
+            <div className="mb-1.5 flex items-center justify-between gap-2">
               <span className="flex items-center gap-1 font-display text-xs font-black uppercase tracking-wide text-foreground">
-                <Boxes className="h-3.5 w-3.5 text-primary" /> Estoque Armazenado
+                <Boxes className="h-3.5 w-3.5 text-primary" /> Montar Remessa ({totalStock} disp.)
               </span>
-              <span className="tabular text-[10px] font-bold text-muted-foreground">
-                Total: {totalStock} palete{totalStock === 1 ? "" : "s"}
-              </span>
+              {totalSelected > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setBasket({ lanterna: 0, radio: 0, controle: 0 })}
+                  className="flex items-center gap-0.5 text-[10px] font-bold text-muted-foreground hover:text-foreground"
+                >
+                  <RotateCcw className="h-2.5 w-2.5" /> Limpar
+                </button>
+              )}
             </div>
             <div className="flex flex-col gap-1">
               {PRODUCTS.map((p) => {
                 const st = stockSummary[p];
-                const active = product === p;
+                const qty = clampedBasket[p];
+                const focused = cursorProduct === p;
                 const pColor = PRODUCT_COLORS[p];
                 return (
-                  <button
+                  <div
                     key={p}
-                    type="button"
-                    onClick={() => {
-                      setProduct(p);
-                      setQuantity((prev) =>
-                        st.total > 0 ? Math.max(1, Math.min(prev, st.total)) : 1,
-                      );
-                    }}
-                    aria-pressed={active}
-                    className={`flex items-center justify-between gap-2 rounded border px-2 py-1.5 text-left transition ${
-                      active
+                    onClick={() => setCursorProduct(p)}
+                    className={`flex items-center justify-between gap-2 rounded border px-2 py-1.5 transition ${
+                      focused
                         ? "border-primary bg-secondary ring-1 ring-primary"
-                        : "border-border/70 bg-background/70 hover:bg-secondary/60"
+                        : qty > 0
+                          ? "border-primary/60 bg-background/80"
+                          : "border-border/70 bg-background/70"
                     }`}
                   >
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className="flex h-4 w-4 shrink-0 items-center justify-center rounded-sm text-[10px] font-black text-slate-950"
-                        style={{ background: pColor }}
-                      >
-                        {PRODUCT_BLOCK_LETTER[p]}
-                      </span>
-                      <ProductGlyph product={p} />
-                      <span className="font-display text-xs font-black uppercase text-foreground">
-                        {PRODUCT_SYMBOL[p]} {PRODUCT_LABEL[p]}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 text-[10px]">
-                      <span className="tabular text-muted-foreground" title="Bloco">
-                        Bloco <b className="text-foreground">{st.bloco}</b>
-                      </span>
-                      <span className="tabular text-muted-foreground" title="Porta-paletes">
-                        Porta-p. <b className="text-foreground">{st.portaPaletes}</b>
-                      </span>
-                      {st.embarque > 0 && (
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
                         <span
-                          className="tabular rounded bg-success/20 px-1 font-bold text-success"
-                          title="Pronto no embarque (AGV 2)"
+                          className="flex h-4 w-4 shrink-0 items-center justify-center rounded-sm text-[10px] font-black text-slate-950"
+                          style={{ background: pColor }}
                         >
-                          Emb {st.embarque}
+                          {PRODUCT_BLOCK_LETTER[p]}
                         </span>
-                      )}
-                      <span
-                        className={`tabular rounded px-1.5 py-0.5 font-black ${
-                          st.total > 0
-                            ? "bg-primary/20 text-primary"
-                            : "bg-secondary text-muted-foreground"
-                        }`}
-                      >
-                        {st.total}
-                      </span>
+                        <ProductGlyph product={p} />
+                        <span className="font-display text-xs font-black uppercase text-foreground">
+                          {PRODUCT_SYMBOL[p]} {PRODUCT_LABEL[p]}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
+                        <span className="tabular">
+                          Bloco <b className="text-foreground">{st.bloco}</b>
+                        </span>
+                        <span>·</span>
+                        <span className="tabular">
+                          Porta-p. <b className="text-foreground">{st.portaPaletes}</b>
+                        </span>
+                        {st.embarque > 0 && (
+                          <>
+                            <span>·</span>
+                            <span
+                              className="tabular font-bold text-success"
+                              title="Pronto no embarque (AGV 2)"
+                            >
+                              Emb {st.embarque}
+                            </span>
+                          </>
+                        )}
+                      </div>
                     </div>
-                  </button>
+
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label={`Diminuir ${PRODUCT_LABEL[p]}`}
+                        disabled={qty <= 0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setCursorProduct(p);
+                          setProductQty(p, qty - 1);
+                        }}
+                        className="btn-steel rounded px-1.5 py-1 disabled:opacity-40"
+                      >
+                        <Minus className="h-3 w-3" />
+                      </button>
+                      <span className="tabular min-w-6 text-center font-display text-sm font-black text-primary">
+                        {qty}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`Aumentar ${PRODUCT_LABEL[p]}`}
+                        disabled={qty >= st.total || st.total === 0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setCursorProduct(p);
+                          setProductQty(p, qty + 1);
+                        }}
+                        className="btn-steel rounded px-1.5 py-1 disabled:opacity-40"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={st.total === 0 || qty === st.total}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setCursorProduct(p);
+                          setProductQty(p, st.total);
+                        }}
+                        className="btn-steel rounded px-1.5 py-1 text-[10px] font-bold uppercase disabled:opacity-40"
+                        title={`Usar todos (${st.total})`}
+                      >
+                        Máx
+                      </button>
+                    </div>
+                  </div>
                 );
               })}
             </div>
@@ -437,7 +650,7 @@ export function DistributionTerminal({
               <span className="flex items-center gap-1 font-display text-xs font-black uppercase tracking-wide text-foreground">
                 <Clock className="h-3.5 w-3.5 text-primary" /> Pedidos Ativos
               </span>
-              <span className="text-[10px] text-muted-foreground">Clique para selecionar</span>
+              <span className="text-[10px] text-muted-foreground">Clique para somar à carga</span>
             </div>
             {orders.length === 0 ? (
               <div className="rounded border border-dashed border-border/70 px-2 py-3 text-center text-[11px] text-muted-foreground">
@@ -449,14 +662,14 @@ export function DistributionTerminal({
                   const pColor = PRODUCT_COLORS[o.product];
                   const remaining = Math.max(0, o.quantity - o.fulfilled);
                   const urgent = o.timeLeft / Math.max(1, o.total) < 0.25;
-                  const selected = primaryOrder?.id === o.id;
+                  const covered = orderPreview.matchedOrderIds.has(o.id);
                   return (
                     <button
                       key={o.id}
                       type="button"
                       onClick={() => handleSelectOrder(o)}
                       className={`flex items-center justify-between gap-2 rounded border-l-4 px-2 py-1.5 text-left transition ${
-                        selected
+                        covered
                           ? "bg-secondary ring-1 ring-primary"
                           : "bg-background/70 hover:bg-secondary/60"
                       }`}
@@ -467,7 +680,7 @@ export function DistributionTerminal({
                         <span className="font-display text-xs font-black uppercase text-foreground">
                           {PRODUCT_LABEL[o.product]}
                         </span>
-                        <span className="tabular rounded bg-secondary px-1 text-[10px] font-bold">
+                        <span className="tabular text-[10px] font-bold text-muted-foreground">
                           {o.fulfilled}/{o.quantity} (falta {remaining})
                         </span>
                         {o.vip && (
@@ -497,60 +710,33 @@ export function DistributionTerminal({
           </section>
         </div>
 
-        {/* Quantidade + Contexto de Prazo */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-secondary/45 px-2.5 py-2">
-          <div className="flex items-center gap-2">
+        {/* Faixa resumo de carga + bônus embarque / prazo */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-secondary/45 px-2.5 py-1.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="font-display text-xs font-black uppercase text-foreground">
-              Expedir {PRODUCT_LABEL[product]}:
-            </span>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                aria-label="Diminuir quantidade"
-                disabled={clampedQty <= 1}
-                onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                className="btn-steel rounded px-1.5 py-1 disabled:opacity-40"
-              >
-                <Minus className="h-3 w-3" />
-              </button>
-              <span className="tabular min-w-8 text-center font-display text-base font-black text-primary">
-                {clampedQty}
+              Carga:{" "}
+              <span className="tabular text-primary">
+                {totalSelected > 0
+                  ? lines.map((l) => `${l.quantity}× ${PRODUCT_LABEL[l.product]}`).join(" · ")
+                  : "0 paletes"}
               </span>
-              <button
-                type="button"
-                aria-label="Aumentar quantidade"
-                disabled={clampedQty >= available || available === 0}
-                onClick={() => setQuantity((q) => Math.min(available, q + 1))}
-                className="btn-steel rounded px-1.5 py-1 disabled:opacity-40"
-              >
-                <Plus className="h-3 w-3" />
-              </button>
-              <button
-                type="button"
-                disabled={available === 0}
-                onClick={() => setQuantity(available)}
-                className="btn-steel ml-1 rounded px-2 py-1 text-[10px] font-bold uppercase disabled:opacity-40"
-              >
-                Máx ({available})
-              </button>
-            </div>
+            </span>
           </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2">
             {stagedAvailable > 0 && (
-              <span className="rounded bg-success/20 px-1.5 py-0.5 font-bold text-success">
-                AGV 2 Embarque: −2s trânsito e +2c/palete
+              <span className="font-bold text-success">
+                AGV 2 Embarque ({stagedAvailable}): −2s e +2c/palete
               </span>
             )}
-            {primaryOrder ? (
+            {orderPreview.deadlineLeft !== null ? (
               <span className="tabular font-semibold text-foreground">
-                Prazo do pedido:{" "}
-                <b className={primaryOrder.timeLeft < 18 ? "text-destructive" : "text-primary"}>
-                  {Math.max(0, Math.ceil(primaryOrder.timeLeft))}s
+                Menor prazo:{" "}
+                <b className={orderPreview.deadlineLeft < 18 ? "text-destructive" : "text-primary"}>
+                  {Math.max(0, Math.ceil(orderPreview.deadlineLeft))}s
                 </b>
               </span>
             ) : (
-              <span className="text-muted-foreground">Sem pedido aberto para este produto</span>
+              <span className="text-muted-foreground">Sem pedido aberto vinculado</span>
             )}
           </div>
         </div>
@@ -559,7 +745,7 @@ export function DistributionTerminal({
         <div>
           <div className="mb-1.5 flex items-center justify-between">
             <span className="font-display text-xs font-black uppercase tracking-wider text-primary">
-              Escolha o Modal de Transporte
+              Escolha o Modal · Frete cheio (≥75%) dá −20%
             </span>
             {!compact && (
               <span className="text-[10px] font-semibold text-muted-foreground">
@@ -574,10 +760,14 @@ export function DistributionTerminal({
               const active = modal === m;
               const statusBadge =
                 est.status === "late"
-                  ? { label: "Vai atrasar", cls: "bg-destructive/20 text-destructive" }
+                  ? { label: "Vai atrasar", cls: "text-destructive" }
                   : est.status === "risk"
-                    ? { label: "Em risco", cls: "bg-accent/25 text-accent-foreground" }
-                    : { label: "No prazo", cls: "bg-success/20 text-success" };
+                    ? { label: "Em risco", cls: "text-accent-foreground" }
+                    : { label: "No prazo", cls: "text-success" };
+              const loadSummary =
+                totalSelected > 0
+                  ? est.tripLoads.map((l) => `${l}/${spec.capacity}`).join(" · ")
+                  : `0/${spec.capacity}`;
 
               return (
                 <button
@@ -601,21 +791,20 @@ export function DistributionTerminal({
                         <ModalGlyph modal={m} className="h-3.5 w-3.5" />
                         {MODAL_NAMES[m]}
                       </span>
+                      <span className="tabular text-[10px] font-bold text-muted-foreground">
+                        Cap {spec.capacity}
+                      </span>
                     </div>
                     <div className="mt-1.5 space-y-0.5 text-[10px] text-muted-foreground">
                       <div className="flex justify-between">
-                        <span>Custo/viagem:</span>
+                        <span>Viagem base:</span>
                         <b className="tabular text-primary">{spec.cost}c</b>
                       </div>
                       <div className="flex justify-between">
                         <span>Trânsito:</span>
                         <b className="tabular text-foreground">
-                          {est.transitTime}s{est.stagedBonusTime > 0 ? " (-2s)" : ""}
+                          {est.transitTime}s{est.stagedBonusTime > 0 ? " (−2s)" : ""}
                         </b>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>Capacidade:</span>
-                        <b className="tabular text-foreground">{spec.capacity}/viagem</b>
                       </div>
                       <div className="flex justify-between">
                         <span>Risco atraso:</span>
@@ -623,16 +812,33 @@ export function DistributionTerminal({
                           {Math.round(spec.delayRisk * 100)}% (+{spec.delayExtra}s)
                         </b>
                       </div>
+                      <div className="flex justify-between">
+                        <span>Ocupação:</span>
+                        <b className="tabular text-foreground">{loadSummary}</b>
+                      </div>
+                      {totalSelected > 0 && (
+                        <div className="flex justify-between">
+                          <span>Por palete:</span>
+                          <b className="tabular text-foreground">
+                            {est.costPerUnit.toFixed(1).replace(".0", "")}c/un
+                          </b>
+                        </div>
+                      )}
                     </div>
                   </div>
 
-                  <div className="mt-2 flex items-center justify-between gap-1 border-t border-border/60 pt-1.5 text-[10px]">
-                    <span className={`rounded px-1 py-0.5 font-bold ${statusBadge.cls}`}>
-                      {statusBadge.label}
-                    </span>
-                    <span className="tabular font-black text-foreground">
-                      {est.trips}v · {est.totalCost}c
-                    </span>
+                  <div className="mt-1.5 border-t border-border/60 pt-1 text-[10px]">
+                    {est.hasFullLoad && totalSelected > 0 && (
+                      <div className="mb-0.5 font-black uppercase text-success">
+                        Frete cheio −20%
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-1">
+                      <span className={`font-bold ${statusBadge.cls}`}>{statusBadge.label}</span>
+                      <span className="tabular font-black text-foreground">
+                        {est.trips}v · {est.totalCost}c
+                      </span>
+                    </div>
                   </div>
                 </button>
               );
@@ -640,58 +846,82 @@ export function DistributionTerminal({
           </div>
         </div>
 
-        {/* Rodapé de confirmação e remessas em trânsito */}
+        {/* Rodapé de confirmação */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
-          <div className="flex flex-wrap items-center gap-2 text-[11px]">
-            {clampedQty > 0 ? (
+          <div className="flex flex-col gap-1 text-[11px]">
+            {totalSelected > 0 ? (
               <>
-                <span className="tabular font-semibold text-foreground">
-                  {clampedQty}× {PRODUCT_LABEL[product]} · {MODAL_NAMES[modal]} (
-                  {selectedEstimate.trips} {selectedEstimate.trips === 1 ? "viagem" : "viagens"})
-                </span>
-                <span className="tabular text-muted-foreground">
-                  Custo <b className="text-primary">{selectedEstimate.totalCost}c</b> · Lucro est.{" "}
-                  <b
-                    className={
-                      selectedEstimate.estimatedNetCoins >= 0 ? "text-success" : "text-destructive"
-                    }
-                  >
-                    {selectedEstimate.estimatedNetCoins >= 0 ? "+" : ""}
-                    {selectedEstimate.estimatedNetCoins}c
-                  </b>
-                </span>
-                {selectedEstimate.status === "late" && (
-                  <span className="flex items-center gap-0.5 rounded bg-destructive/20 px-1.5 py-0.5 font-bold text-destructive">
-                    <TriangleAlert className="h-3 w-3" /> Trânsito ({selectedEstimate.transitTime}s)
-                    passa do prazo!
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="tabular font-semibold text-foreground">
+                    {totalSelected} {totalSelected === 1 ? "palete" : "paletes"} ·{" "}
+                    {MODAL_NAMES[modal]} ({selectedEstimate.trips}{" "}
+                    {selectedEstimate.trips === 1 ? "viagem" : "viagens"} ·{" "}
+                    {selectedEstimate.tripLoads
+                      .map((l) => `${l}/${MODAL_SPECS[modal].capacity}`)
+                      .join(" · ")}
+                    )
                   </span>
-                )}
-                {selectedEstimate.status === "ok" && primaryOrder && (
-                  <span className="flex items-center gap-0.5 rounded bg-success/20 px-1.5 py-0.5 font-bold text-success">
-                    <CheckCircle2 className="h-3 w-3" /> Chega no prazo
+                  <span className="tabular text-muted-foreground">
+                    Frete <b className="text-primary">{selectedEstimate.totalCost}c</b> (
+                    {selectedEstimate.costPerUnit.toFixed(1).replace(".0", "")}c/un) · Lucro est.{" "}
+                    <b
+                      className={
+                        selectedEstimate.estimatedNetCoins >= 0
+                          ? "text-success"
+                          : "text-destructive"
+                      }
+                    >
+                      {selectedEstimate.estimatedNetCoins >= 0 ? "+" : ""}
+                      {selectedEstimate.estimatedNetCoins}c
+                    </b>
                   </span>
+                  {selectedEstimate.hasFullLoad && (
+                    <span className="font-bold text-success">· Frete cheio (−20%)</span>
+                  )}
+                  {selectedEstimate.status === "late" && (
+                    <span className="flex items-center gap-0.5 font-bold text-destructive">
+                      <TriangleAlert className="h-3 w-3" /> Trânsito ({selectedEstimate.transitTime}
+                      s) passa do prazo!
+                    </span>
+                  )}
+                  {selectedEstimate.status === "ok" && orderPreview.deadlineLeft !== null && (
+                    <span className="flex items-center gap-0.5 font-bold text-success">
+                      <CheckCircle2 className="h-3 w-3" /> Chega no prazo
+                    </span>
+                  )}
+                </div>
+                {(selectedEstimate.emptyLastTripWarning ||
+                  (selectedEstimate.tripLoads[selectedEstimate.tripLoads.length - 1] ?? 0) * 2 <
+                    MODAL_SPECS[modal].capacity) && (
+                  <div className="flex items-center gap-1 font-semibold text-accent-foreground">
+                    <TriangleAlert className="h-3 w-3 shrink-0 text-primary" />
+                    <span>
+                      {selectedEstimate.emptyLastTripWarning ??
+                        `${selectedEstimate.tripLoads[selectedEstimate.tripLoads.length - 1] ?? 0}/${MODAL_SPECS[modal].capacity}: o frete sai caro por unidade`}
+                    </span>
+                  </div>
                 )}
               </>
             ) : (
               <span className="font-semibold text-destructive">
-                Armazene paletes de {PRODUCT_LABEL[product]} no Bloco ou Porta-paletes para expedir.
+                Selecione ao menos 1 palete armazenado para expedir.
               </span>
             )}
           </div>
 
           <button
             type="button"
-            disabled={clampedQty <= 0}
+            disabled={totalSelected <= 0}
             onClick={handleConfirm}
             className="btn-industrial flex items-center gap-1.5 rounded px-3.5 py-1.5 font-display text-sm font-black uppercase tracking-wide disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Send className="h-3.5 w-3.5" />
-            Expedir {clampedQty > 0 ? `(${clampedQty})` : ""}
+            Expedir {totalSelected > 0 ? `(${totalSelected})` : ""}
           </button>
         </div>
 
         {activeShipments.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-1.5 text-[10px]">
+          <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-1.5 text-[10px]">
             <span className="font-bold uppercase text-muted-foreground">Em trânsito:</span>
             {activeShipments.slice(0, 4).map((sh) => (
               <span
@@ -699,7 +929,9 @@ export function DistributionTerminal({
                 className="tabular flex items-center gap-1 rounded bg-secondary/75 px-1.5 py-0.5 font-semibold text-foreground"
               >
                 <ModalGlyph modal={sh.modal} className="h-3 w-3" />
-                {sh.quantity}× {PRODUCT_LABEL[sh.product]} ·{" "}
+                {formatShipmentCargoLabel(sh)}
+                {sh.capacity ? ` (${sh.quantity}/${sh.capacity})` : ""}
+                {sh.fullLoad ? " −20%" : ""} ·{" "}
                 {sh.delayed && <TriangleAlert className="h-2.5 w-2.5 text-destructive" />}
                 <b className={sh.minDeadline < sh.timeLeft ? "text-destructive" : "text-primary"}>
                   {Math.max(0, Math.ceil(sh.timeLeft))}s
@@ -709,6 +941,15 @@ export function DistributionTerminal({
           </div>
         )}
       </div>
+
+      {guideOpen && (
+        <DistributionGuideOverlay
+          twoPlayerLocal={twoPlayerLocal}
+          player={player}
+          compact={compact}
+          onClose={closeGuide}
+        />
+      )}
     </div>
   );
 }

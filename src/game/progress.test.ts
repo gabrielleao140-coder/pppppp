@@ -326,4 +326,23 @@ describe("progresso e compra da frota (AGV)", () => {
     expect(bought.agv).toBe(1);
     expect(bought.coins).toBe(90);
   });
+
+  it("migra saves antigos para distributionGuideSeen=false e salva a flag por perfil sem vazar para novos saves", () => {
+    expect(defaultProgress().distributionGuideSeen).toBe(false);
+
+    localStorage.setItem(PROGRESS_KEY, JSON.stringify({ coins: 60 }));
+    expect(readProgress().distributionGuideSeen).toBe(false);
+
+    useUI.getState().hydrateProgress();
+    expect(useUI.getState().progress.distributionGuideSeen).toBe(false);
+    useUI.getState().markDistributionGuideSeen();
+    expect(useUI.getState().progress.distributionGuideSeen).toBe(true);
+    expect(readProgress().distributionGuideSeen).toBe(true);
+
+    // Novo save começa com guia de distribuição ainda não visto
+    useUI.setState({ screen: "menu" });
+    useUI.getState().createSave("Jogador Novo");
+    expect(useUI.getState().progress.distributionGuideSeen).toBe(false);
+    expect(readProgress().distributionGuideSeen).toBe(false);
+  });
 });

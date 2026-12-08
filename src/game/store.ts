@@ -81,8 +81,11 @@ export interface WarehouseMinimap {
 export interface ModalShipmentHud {
   id: number;
   modal: TransportModal;
-  product: ProductKind;
+  product: ProductKind | "misto";
+  products?: Partial<Record<ProductKind, number>>;
   quantity: number;
+  capacity?: number;
+  fullLoad?: boolean;
   totalValue: number;
   tripCost: number;
   stagedBonusCoins: number;
@@ -223,6 +226,10 @@ interface UIState {
   /** Referência rápida overlay: opened from the menu or pause screen. */
   tutorial: boolean;
   seenTutorial: boolean;
+  distributionGuideOpen: boolean;
+  openDistributionGuide: (markSeen?: boolean) => void;
+  closeDistributionGuide: () => void;
+  markDistributionGuideSeen: () => void;
   setPlayers: (n: number) => void;
   start: () => void;
   startTraining: (levelIndex?: number) => void;
@@ -534,6 +541,33 @@ export const useUI = create<UIState>((set, get) => ({
   itemKeys: [],
   tutorial: false,
   seenTutorial: false,
+  distributionGuideOpen: false,
+  openDistributionGuide: (markSeen = false) =>
+    set((s) => {
+      if (markSeen && !s.trainingMode && !s.progress.distributionGuideSeen) {
+        const progress = { ...s.progress, distributionGuideSeen: true };
+        saveProgress(progress);
+        return {
+          distributionGuideOpen: true,
+          progress,
+          saves: listSaves(),
+          storageUnavailable: isStorageUnavailable(),
+        };
+      }
+      return { distributionGuideOpen: true };
+    }),
+  closeDistributionGuide: () => set({ distributionGuideOpen: false }),
+  markDistributionGuideSeen: () =>
+    set((s) => {
+      if (s.trainingMode || s.progress.distributionGuideSeen) return {};
+      const progress = { ...s.progress, distributionGuideSeen: true };
+      saveProgress(progress);
+      return {
+        progress,
+        saves: listSaves(),
+        storageUnavailable: isStorageUnavailable(),
+      };
+    }),
   setPlayers: (players) => set({ players: Math.max(1, Math.min(4, players)) }),
   start: () =>
     set((s) => {
@@ -578,6 +612,7 @@ export const useUI = create<UIState>((set, get) => ({
         hud: EMPTY_HUD,
         itemKeys: [],
         tutorial: false,
+        distributionGuideOpen: false,
         seenTutorial: true,
         kanbanOpen: true,
       };
@@ -603,6 +638,7 @@ export const useUI = create<UIState>((set, get) => ({
         hud: EMPTY_HUD,
         itemKeys: [],
         tutorial: false,
+        distributionGuideOpen: false,
       };
     }),
   skipTraining: () => {
@@ -678,6 +714,7 @@ export const useUI = create<UIState>((set, get) => ({
         hud: EMPTY_HUD,
         itemKeys: [],
         tutorial: false,
+        distributionGuideOpen: false,
         seenTutorial: true,
         kanbanOpen: true,
       };
@@ -690,6 +727,7 @@ export const useUI = create<UIState>((set, get) => ({
       paused: false,
       toasts: [],
       tutorial: false,
+      distributionGuideOpen: false,
       viewPlayer: 0,
       onlineDisconnected: false,
       onlineRun: null,
@@ -700,8 +738,8 @@ export const useUI = create<UIState>((set, get) => ({
   },
   finish: (results) =>
     set((s) => {
-      if (s.trainingMode) return {};
-      if (s.testMode) return { screen: "results", results };
+      if (s.trainingMode) return { distributionGuideOpen: false };
+      if (s.testMode) return { screen: "results", results, distributionGuideOpen: false };
       const e = results.evolution;
       const levelIndex = e ? e.level - 1 : s.selectedLevel;
       const base = e
@@ -721,6 +759,7 @@ export const useUI = create<UIState>((set, get) => ({
         screen: "results",
         results,
         progress,
+        distributionGuideOpen: false,
         saves: listSaves(),
         storageUnavailable: isStorageUnavailable(),
       };

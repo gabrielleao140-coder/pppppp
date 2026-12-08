@@ -241,4 +241,41 @@ describe("eventTargets (seta de eventos)", () => {
     g.logistics.delivery.warehouseOrders = [];
     expect(eventTargets(g, 0)).toBeNull();
   });
+
+  it("fase 2: exibe aviso contextual para baixa ocupação e modal que passa do prazo", () => {
+    const g = createGame(LEVEL_2, 1);
+    run(g, T.COUNTDOWN + 0.05);
+
+    g.logistics.delivery.terminalUsers[0] = true;
+    g.logistics.delivery.warehouseOrders = [
+      {
+        id: 1,
+        product: "radio",
+        quantity: 2,
+        fulfilled: 0,
+        timeLeft: 20,
+        total: 40,
+        vip: false,
+        wave: 1,
+        value: 45,
+      },
+    ];
+
+    // Baixa ocupação (2/8 no Marítimo) com prazo grande -> avisa frete caro por unidade
+    g.logistics.delivery.warehouseOrders[0]!.timeLeft = 60;
+    g.logistics.delivery.terminalPreviewByPlayer[0] = {
+      lines: [{ product: "radio", quantity: 2 }],
+      modal: "maritimo",
+      selectedOrderId: 1,
+    };
+    const lowOcc = nextHints(g, 0).find((h) => h.player === 0);
+    expect(lowOcc?.tone).toBe("warn");
+    expect(lowOcc?.text).toContain("2/8: o frete sai caro por unidade");
+
+    // Trânsito acima do prazo do pedido (Marítimo 34s > 20s) -> avisa que passa do prazo
+    g.logistics.delivery.warehouseOrders[0]!.timeLeft = 20;
+    const lateModal = nextHints(g, 0).find((h) => h.player === 0);
+    expect(lateModal?.tone).toBe("warn");
+    expect(lateModal?.text).toContain("passa do prazo");
+  });
 });

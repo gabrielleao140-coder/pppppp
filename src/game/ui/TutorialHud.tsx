@@ -4,16 +4,20 @@ import { useUI } from "../store";
 
 export function TutorialHud() {
   const tut = useUI((s) => s.hud.tutorial);
+  const logistics = useUI((s) => s.hud.logistics);
   const skipTraining = useUI((s) => s.skipTraining);
   const completeTrainingToPhase = useUI((s) => s.completeTrainingToPhase);
   const startTraining = useUI((s) => s.startTraining);
   if (!tut) return null;
 
   const activeStep = tut.steps[tut.stepIndex];
+  const terminalCovering = Boolean(
+    logistics && !logistics.splitActive && logistics.terminalUsers.some(Boolean),
+  );
 
   if (tut.done) {
     return (
-      <div className="pointer-events-auto absolute right-3 top-14 z-20 w-80 max-w-[calc(100vw-1.5rem)] rounded-lg border-2 border-primary bg-background/95 p-4 shadow-2xl">
+      <div className="pointer-events-auto absolute right-3 top-14 z-40 w-80 max-w-[calc(100vw-1.5rem)] rounded-lg border-2 border-primary bg-background/95 p-4 shadow-2xl">
         <div className="text-[10px] font-bold uppercase tracking-[0.25em] text-primary">
           {tut.title}
         </div>
@@ -51,8 +55,27 @@ export function TutorialHud() {
     );
   }
 
+  if (terminalCovering) {
+    return (
+      <div className="pointer-events-auto absolute right-24 top-3 z-40 flex items-center gap-2 rounded-lg border border-border bg-background/92 px-2.5 py-1 shadow-xl backdrop-blur-sm">
+        <span className="tabular font-display text-xs font-black uppercase text-primary">
+          Passo {Math.min(tut.stepIndex + 1, tut.totalSteps)}/{tut.totalSteps}
+        </span>
+        <button
+          className="btn-steel px-2 py-0.5 text-[11px]"
+          onClick={() => {
+            play("click");
+            skipTraining();
+          }}
+        >
+          <FastForward className="h-3 w-3" /> Pular treino
+        </button>
+      </div>
+    );
+  }
+
   return (
-    <div className="pointer-events-auto absolute right-3 top-14 z-20 flex w-80 max-w-[calc(100vw-1.5rem)] flex-col gap-2 rounded-lg border border-border bg-background/90 p-3 shadow-xl backdrop-blur-sm">
+    <div className="pointer-events-auto absolute right-3 top-14 z-40 flex w-80 max-w-[calc(100vw-1.5rem)] flex-col gap-2 rounded-lg border border-border bg-background/90 p-3 shadow-xl backdrop-blur-sm">
       <div className="flex items-center justify-between gap-2 border-b border-border pb-1.5">
         <span className="font-display text-sm font-black uppercase tracking-wide text-primary">
           {tut.title}

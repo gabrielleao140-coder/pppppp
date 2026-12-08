@@ -49,10 +49,13 @@ import {
   type WireTileTuple,
 } from "./netcode";
 import { movePlayer, tileAt, updateItemPositions, type Game, type Phase } from "./sim/game";
-import { moveLogisticsPlayer, type LogisticsCargo } from "./sim/logistics";
+import { MODAL_SPECS, moveLogisticsPlayer, type LogisticsCargo } from "./sim/logistics";
+import type { ModalShipment } from "./sim/warehouse";
 import { clampAgvRoute } from "./sim/warehouseWorld";
 import {
   EMPTY_INPUT,
+  normalizeTerminalDispatch,
+  type DispatchLine,
   type Item,
   type Player,
   type PlayerInput,
@@ -604,11 +607,18 @@ function handleMessage(msg: NetMessage, side: "host" | "guest") {
     }
     case "term-dispatch": {
       if (side !== "host") break;
-      remoteTerminalDispatches.push({
-        product: msg.product,
-        quantity: msg.quantity,
-        modal: msg.modal,
-      });
+      if (Array.isArray(msg.lines) && msg.lines.length > 0) {
+        remoteTerminalDispatches.push({
+          lines: msg.lines.map((l) => ({ product: l.product, quantity: l.quantity })),
+          modal: msg.modal,
+        });
+      } else if (msg.product && typeof msg.quantity === "number") {
+        remoteTerminalDispatches.push({
+          product: msg.product,
+          quantity: msg.quantity,
+          modal: msg.modal,
+        });
+      }
       break;
     }
   }
@@ -1005,13 +1015,43 @@ export function sendTerminalClose(): boolean {
   return true;
 }
 
+export function sendTerminalDispatch(lines: DispatchLine[], modal: TransportModal): boolean;
 export function sendTerminalDispatch(
   product: ProductKind,
   quantity: number,
   modal: TransportModal,
+): boolean;
+export function sendTerminalDispatch(
+  linesOrProduct: DispatchLine[] | ProductKind,
+  modalOrQuantity: TransportModal | number,
+  maybeModal?: TransportModal,
 ): boolean {
   if (role !== "guest" || !ctrlConn?.open) return false;
-  sendRaw(ctrlConn, encodePacket({ t: "term-dispatch", product, quantity, modal }), true);
+  if (Array.isArray(linesOrProduct)) {
+    const lines = linesOrProduct.filter((l) => l.quantity >= 1);
+    if (lines.length === 0) return false;
+    sendRaw(
+      ctrlConn,
+      encodePacket({
+        t: "term-dispatch",
+        v: 2,
+        lines,
+        modal: modalOrQuantity as TransportModal,
+      }),
+      true,
+    );
+    return true;
+  }
+  sendRaw(
+    ctrlConn,
+    encodePacket({
+      t: "term-dispatch",
+      v: 2,
+      lines: [{ product: linesOrProduct, quantity: Number(modalOrQuantity) }],
+      modal: maybeModal as TransportModal,
+    }),
+    true,
+  );
   return true;
 }
 
@@ -1467,18 +1507,25 @@ function buildSlowSnapshot(game: Game): SlowSnapshotMsg | null {
     }
 
     const shipmentsSig = d.activeShipments
-      .map(
-        (sh) =>
-          `${sh.id}:${sh.modal}:${sh.product}:${sh.quantity}:${Math.round(sh.timeLeft * 2)}:${sh.delayed ? 1 : 0}`,
-      )
+      .map((sh) => {
+        const prodSig = Object.entries(sh.products)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, v]) => `${k}=${v ?? 0}`)
+          .join(",");
+        return `${sh.id}:${sh.modal}:${sh.product}:${prodSig}:${sh.quantity}:${sh.fullLoad ? 1 : 0}:${Math.round(sh.timeLeft * 2)}:${sh.delayed ? 1 : 0}`;
+      })
       .join("|");
     if (shipmentsSig !== c.shipmentsSig) {
       c.shipmentsSig = shipmentsSig;
       lg.sh = d.activeShipments.map((sh) => ({
+        v: 2,
         id: sh.id,
         modal: sh.modal,
         product: sh.product,
+        products: { ...sh.products },
         quantity: sh.quantity,
+        capacity: sh.capacity,
+        fullLoad: sh.fullLoad,
         owner: sh.owner,
         totalValue: sh.totalValue,
         tripCost: sh.tripCost,
@@ -1873,34 +1920,67 @@ function applySlowSnapshot(game: Game, msg: SlowSnapshotMsg) {
     if (l.fl !== undefined) s.delivery.flashObjective = l.fl;
     if (l.sm !== undefined) s.delivery.selectedModal = l.sm;
     if (l.sh !== undefined) {
-      s.delivery.activeShipments = l.sh.map((sh) => ({
-        id: sh.id,
-        modal: sh.modal,
-        product: sh.product,
-        quantity: sh.quantity,
-        owner: sh.owner,
-        units: Array.from({ length: Math.max(1, sh.quantity) }, (_, idx) => ({
-          orderId: idx,
-          cargoId: -1,
+      s.delivery.activeShipments = l.sh.map((sh) => {
+        const products: Partial<Record<ProductKind, number>> =
+          sh.products ?? (sh.product === "misto" ? {} : { [sh.product]: sh.quantity });
+        const capacity = sh.capacity ?? MODAL_SPECS[sh.modal].capacity;
+        const unitVal = Math.round(sh.totalValue / Math.max(1, sh.quantity));
+        const units: ModalShipment["units"] = [];
+        for (const [prod, count] of Object.entries(products) as [
+          ProductKind,
+          number | undefined,
+        ][]) {
+          const n = count ?? 0;
+          for (let k = 0; k < n; k++) {
+            units.push({
+              orderId: units.length,
+              cargoId: -1,
+              product: prod,
+              vip: false,
+              value: unitVal,
+              basePoints: 30,
+              deadlineLeft: sh.minDeadline,
+            });
+          }
+        }
+        if (units.length === 0) {
+          const fallbackProd: ProductKind = sh.product === "misto" ? "lanterna" : sh.product;
+          for (let idx = 0; idx < Math.max(1, sh.quantity); idx++) {
+            units.push({
+              orderId: idx,
+              cargoId: -1,
+              product: fallbackProd,
+              vip: false,
+              value: unitVal,
+              basePoints: 30,
+              deadlineLeft: sh.minDeadline,
+            });
+          }
+        }
+        return {
+          id: sh.id,
+          modal: sh.modal,
           product: sh.product,
-          vip: false,
-          value: Math.round(sh.totalValue / Math.max(1, sh.quantity)),
-          basePoints: 30,
-          deadlineLeft: sh.minDeadline,
-        })),
-        cargoIds: [],
-        totalValue: sh.totalValue,
-        tripCost: sh.tripCost,
-        stagedBonusCoins: sh.stagedBonusCoins,
-        timeLeft: sh.timeLeft,
-        totalTime: sh.totalTime,
-        delayed: sh.delayed,
-        delayExtra: sh.delayExtra,
-        fromX: sh.fromX,
-        fromZ: sh.fromZ,
-        toX: sh.toX,
-        toZ: sh.toZ,
-      }));
+          products,
+          quantity: sh.quantity,
+          capacity,
+          fullLoad: Boolean(sh.fullLoad),
+          owner: sh.owner,
+          units,
+          cargoIds: [],
+          totalValue: sh.totalValue,
+          tripCost: sh.tripCost,
+          stagedBonusCoins: sh.stagedBonusCoins,
+          timeLeft: sh.timeLeft,
+          totalTime: sh.totalTime,
+          delayed: sh.delayed,
+          delayExtra: sh.delayExtra,
+          fromX: sh.fromX,
+          fromZ: sh.fromZ,
+          toX: sh.toX,
+          toZ: sh.toZ,
+        };
+      });
     }
     if (l.mst !== undefined) s.delivery.modalStats = { ...l.mst };
     if (l.tu !== undefined) s.delivery.terminalUsers = [...l.tu];
@@ -2276,11 +2356,8 @@ function stepGuestFrame(game: Game, inputs: PlayerInput[], dt: number) {
   const localInp = inputs[0] ?? EMPTY_INPUT;
   if (localInp.terminalClose) sendTerminalClose();
   if (localInp.terminalDispatch) {
-    sendTerminalDispatch(
-      localInp.terminalDispatch.product,
-      localInp.terminalDispatch.quantity,
-      localInp.terminalDispatch.modal,
-    );
+    const norm = normalizeTerminalDispatch(localInp.terminalDispatch);
+    sendTerminalDispatch(norm.lines, norm.modal);
   }
   const guestPlayer = game.players[1];
   const guestWorker = game.logistics.workers[1];

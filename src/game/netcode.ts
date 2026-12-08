@@ -6,6 +6,7 @@ import type { DifficultyMode } from "./sim/difficulty";
 import type { GameStats, Phase } from "./sim/game";
 import type { LogisticsCargo, LogisticsWorker } from "./sim/logistics";
 import type {
+  DispatchLine,
   GameEvent,
   ItemKind,
   LabelColor,
@@ -149,10 +150,14 @@ export interface WireCargoDiff {
 }
 
 export interface WireModalShipment {
+  v?: 2;
   id: number;
   modal: TransportModal;
-  product: ProductKind;
+  product: ProductKind | "misto";
+  products?: Partial<Record<ProductKind, number>>;
   quantity: number;
+  capacity?: number;
+  fullLoad?: boolean;
   owner: number;
   totalValue: number;
   tripCost: number;
@@ -249,7 +254,14 @@ export type NetMessage =
   | { t: "restart" }
   | { t: "menu" }
   | { t: "term-close" }
-  | { t: "term-dispatch"; product: ProductKind; quantity: number; modal: TransportModal };
+  | {
+      t: "term-dispatch";
+      v?: 2;
+      modal: TransportModal;
+      lines?: DispatchLine[];
+      product?: ProductKind;
+      quantity?: number;
+    };
 
 // ---------- helpers / code maps ----------
 
@@ -418,13 +430,32 @@ export function decodeMessage(raw: unknown): NetMessage | null {
       return obj as NetMessage;
     case "term-dispatch": {
       if (
+        typeof rec["modal"] !== "string" ||
+        !MODAL_CODE_LIST.includes(rec["modal"] as TransportModal)
+      )
+        return null;
+      if (Array.isArray(rec["lines"])) {
+        if (rec["lines"].length === 0) return null;
+        for (const item of rec["lines"]) {
+          if (!item || typeof item !== "object") return null;
+          const line = item as Record<string, unknown>;
+          if (
+            typeof line["product"] !== "string" ||
+            !VALID_PRODUCTS.has(line["product"] as ProductKind) ||
+            typeof line["quantity"] !== "number" ||
+            !Number.isFinite(line["quantity"]) ||
+            line["quantity"] < 1
+          )
+            return null;
+        }
+        return obj as NetMessage;
+      }
+      if (
         typeof rec["product"] !== "string" ||
         !VALID_PRODUCTS.has(rec["product"] as ProductKind) ||
         typeof rec["quantity"] !== "number" ||
         !Number.isFinite(rec["quantity"]) ||
-        rec["quantity"] < 1 ||
-        typeof rec["modal"] !== "string" ||
-        !MODAL_CODE_LIST.includes(rec["modal"] as TransportModal)
+        rec["quantity"] < 1
       )
         return null;
       return obj as NetMessage;

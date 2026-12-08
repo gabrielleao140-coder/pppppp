@@ -13,9 +13,10 @@ import {
 import {
   WAVE_NAMES,
   createWarehouseRun,
+  orderCargoValue,
   selectWarehouseModal,
   stepWarehouseRun,
-  warehouseHint,
+  warehouseHintDetail,
   warehouseWorker,
   waveForTime,
   type WarehouseOrder,
@@ -85,7 +86,7 @@ export const MODAL_SPECS: Record<TransportModal, ModalSpec> = {
     shortcut: "1",
     cost: 10,
     transitTime: 14,
-    capacity: 2,
+    capacity: 3,
     delayRisk: 0.15,
     delayExtra: 6,
   },
@@ -94,7 +95,7 @@ export const MODAL_SPECS: Record<TransportModal, ModalSpec> = {
     shortcut: "2",
     cost: 14,
     transitTime: 22,
-    capacity: 4,
+    capacity: 5,
     delayRisk: 0.1,
     delayExtra: 8,
   },
@@ -103,7 +104,7 @@ export const MODAL_SPECS: Record<TransportModal, ModalSpec> = {
     shortcut: "3",
     cost: 26,
     transitTime: 6,
-    capacity: 1,
+    capacity: 2,
     delayRisk: 0.05,
     delayExtra: 4,
   },
@@ -112,7 +113,7 @@ export const MODAL_SPECS: Record<TransportModal, ModalSpec> = {
     shortcut: "4",
     cost: 8,
     transitTime: 34,
-    capacity: 6,
+    capacity: 8,
     delayRisk: 0.25,
     delayExtra: 12,
   },
@@ -2153,6 +2154,43 @@ function stepSupplierTruck(g: Game, dt: number) {
   }
 }
 
+function warehouseSupplyCap(g: Game, product: ProductKind, deadlineSec: number): number {
+  const s = g.logistics;
+  const d = s.delivery;
+  const existing = s.cargo.filter(
+    (c) =>
+      c.size === "palete" &&
+      c.product === product &&
+      c.status !== "expedido" &&
+      c.status !== "em_transito" &&
+      (c.storedOnce || c.deadline > g.time + 6),
+  ).length;
+
+  // Estima chegadas de caminhão do fornecedor dentro da janela (com folga de 20 s para descarga e expedição).
+  const st = d.supplierTruck;
+  const usableHorizon = Math.max(0, deadlineSec - 20);
+  const gapAfterUnload = supplierTruckIntervalFor(
+    "unloaded",
+    d.wave,
+    g.players.length,
+    g.difficultyMode,
+  );
+  const truckCycle = Math.max(12, gapAfterUnload + 16);
+  const firstArrival = st.active ? st.timeLeft + gapAfterUnload : st.nextArriveIn;
+  let futureTrucks = 0;
+  if (firstArrival <= usableHorizon) {
+    futureTrucks = Math.min(2, 1 + Math.floor((usableHorizon - firstArrival) / truckCycle));
+  }
+  const perTruckPallets = supplierTruckPalletsFor(d.wave, g.players.length, g.difficultyMode);
+  const expectedFromTrucks = Math.floor((futureTrucks * perTruckPallets) / PRODUCTS.length);
+
+  const openDemand = d.warehouseOrders.reduce(
+    (sum, o) => (o.product === product ? sum + Math.max(0, o.quantity - o.fulfilled) : sum),
+    0,
+  );
+  return Math.max(0, existing + expectedFromTrucks - openDemand);
+}
+
 function stepWarehouseOrders(g: Game, dt: number) {
   const s = g.logistics;
   const d = s.delivery;
@@ -2173,35 +2211,68 @@ function stepWarehouseOrders(g: Game, dt: number) {
   const maxOrders = warehouseMaxOrdersFor(d.wave, g.players.length, g.difficultyMode);
   d.nextWarehouseOrderIn -= dt;
   if (d.nextWarehouseOrderIn <= 0 && d.warehouseOrders.length < maxOrders) {
-    d.nextWarehouseOrderIn = warehouseOrderIntervalFor(d.wave, g.players.length, g.difficultyMode);
-    const pool = s.cargo.filter(
-      (c) => c.size === "palete" && c.status !== "expedido" && c.status !== "em_transito",
-    );
-    const sample = pool.length > 0 ? pool[Math.floor(g.rng() * pool.length)] : undefined;
-    const product =
-      sample?.product ?? PRODUCTS[d.nextWarehouseOrderId % PRODUCTS.length] ?? "lanterna";
     const vip =
       d.wave === 3
         ? g.rng() < 0.5
         : d.nextWarehouseOrderId % 3 === 0 || (d.wave === 2 && g.rng() < 0.35);
-    const quantity = vip
-      ? 1
-      : d.wave === 3
-        ? g.rng() < 0.6
-          ? 2
-          : 1
-        : d.wave === 2 && g.rng() < 0.45
-          ? 2
-          : 1;
+    const minQty = vip ? 1 : d.wave === 1 ? 1 : d.wave === 2 ? 2 : 3;
+    const maxQty = vip ? (d.wave === 1 ? 2 : 3) : d.wave === 1 ? 3 : d.wave === 2 ? 4 : 6;
+    const probeDeadline = warehouseOrderDeadlineFor(
+      { vip, quantity: maxQty, wave: d.wave },
+      g.players.length,
+      g.difficultyMode,
+    );
+
+    const pool = s.cargo.filter(
+      (c) => c.size === "palete" && c.status !== "expedido" && c.status !== "em_transito",
+    );
+    const sample = pool.length > 0 ? pool[Math.floor(g.rng() * pool.length)] : undefined;
+    const caps = new Map<ProductKind, number>();
+    for (const prod of PRODUCTS) {
+      caps.set(prod, warehouseSupplyCap(g, prod, probeDeadline));
+    }
+
+    const rotated = PRODUCTS.map(
+      (_, idx) => PRODUCTS[(d.nextWarehouseOrderId + idx) % PRODUCTS.length]!,
+    );
+    const candidates = sample
+      ? [sample.product, ...rotated.filter((p) => p !== sample.product)]
+      : rotated;
+    const chosenProduct =
+      candidates.find((p) => (caps.get(p) ?? 0) >= minQty) ??
+      candidates.find((p) => (caps.get(p) ?? 0) >= 1);
+
+    if (!chosenProduct) {
+      d.nextWarehouseOrderIn = 3;
+      return;
+    }
+
+    d.nextWarehouseOrderIn = warehouseOrderIntervalFor(d.wave, g.players.length, g.difficultyMode);
+    const maxCapForProduct = caps.get(chosenProduct) ?? 1;
+    const upper = Math.min(maxQty, maxCapForProduct);
+    const lower = Math.min(minQty, upper);
+    let quantity = lower + Math.floor(g.rng() * (upper - lower + 1));
+
+    // Revalida com o prazo exato da quantidade sorteada para nunca exigir mais que o viável.
+    while (quantity > 1) {
+      const dl = warehouseOrderDeadlineFor(
+        { vip, quantity, wave: d.wave },
+        g.players.length,
+        g.difficultyMode,
+      );
+      if (warehouseSupplyCap(g, chosenProduct, dl) >= quantity) break;
+      quantity--;
+    }
+
     const total = warehouseOrderDeadlineFor(
       { vip, quantity, wave: d.wave },
       g.players.length,
       g.difficultyMode,
     );
-    const value = vip ? 42 : quantity >= 2 ? 52 : 28;
+    const value = orderCargoValue({ vip, quantity });
     const order: WarehouseOrder = {
       id: d.nextWarehouseOrderId++,
-      product,
+      product: chosenProduct,
       quantity,
       fulfilled: 0,
       timeLeft: total,
@@ -2441,8 +2512,8 @@ export function logisticsHints(
     const w = s.workers[p.id];
     const clean = cleaningHint(g, p, localControls);
     if (clean) return { player: p.id, text: clean, tone: "info" as const };
-    const context = s.mode === "warehouse" ? warehouseHint(g, p, localControls) : null;
-    if (context) return { player: p.id, text: context, tone: "info" as const };
+    const context = s.mode === "warehouse" ? warehouseHintDetail(g, p, localControls) : null;
+    if (context) return { player: p.id, text: context.text, tone: context.tone };
     if (!w) return { player: p.id, text: "", tone: "info" as const };
     const keyIdx = localControls ? 0 : p.id;
     const key = interactionKey(keyIdx);

@@ -637,7 +637,13 @@ function Stepper({ game }: { game: Game }) {
   const finished = useRef(false);
   useFrame((_, delta) => {
     const ui = useUI.getState();
-    const active = !(ui.paused || ui.tutorial || ui.screen !== "game" || ui.onlineDisconnected);
+    const active = !(
+      ui.paused ||
+      ui.tutorial ||
+      (ui.trainingMode && ui.distributionGuideOpen) ||
+      ui.screen !== "game" ||
+      ui.onlineDisconnected
+    );
     runtime.sceneActive = active;
     if (!active) {
       if (document.pointerLockElement) document.exitPointerLock();
@@ -851,7 +857,10 @@ function Stepper({ game }: { game: Game }) {
                 id: sh.id,
                 modal: sh.modal,
                 product: sh.product,
+                products: { ...sh.products },
                 quantity: sh.quantity,
+                capacity: sh.capacity,
+                fullLoad: sh.fullLoad,
                 totalValue: sh.totalValue,
                 tripCost: sh.tripCost,
                 stagedBonusCoins: sh.stagedBonusCoins,
@@ -1243,9 +1252,15 @@ function sameLogistics(
     const bs = bShip[i]!;
     if (
       as.id !== bs.id ||
+      as.product !== bs.product ||
       as.quantity !== bs.quantity ||
+      as.fullLoad !== bs.fullLoad ||
+      as.capacity !== bs.capacity ||
       as.delayed !== bs.delayed ||
-      Math.round(as.timeLeft) !== Math.round(bs.timeLeft)
+      Math.round(as.timeLeft) !== Math.round(bs.timeLeft) ||
+      (as.products?.lanterna ?? 0) !== (bs.products?.lanterna ?? 0) ||
+      (as.products?.radio ?? 0) !== (bs.products?.radio ?? 0) ||
+      (as.products?.controle ?? 0) !== (bs.products?.controle ?? 0)
     )
       return false;
   }
@@ -1420,6 +1435,7 @@ export function GameCanvas({ game }: { game: Game }) {
           event.target instanceof HTMLCanvasElement &&
           !ui.paused &&
           !ui.tutorial &&
+          !ui.distributionGuideOpen &&
           !localTerminalOpen
         )
           void event.target.requestPointerLock();

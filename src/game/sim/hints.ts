@@ -642,11 +642,12 @@ export function nextHints(g: Game, focusPlayer?: number, localControls = false):
     const out: Hint[] = stepText ? [{ player: null, text: stepText, tone: "info" }] : [];
     const p = g.players[0];
     if (p && (focusPlayer === undefined || focusPlayer === 0)) {
-      const pHint =
+      const lHint =
         g.level.mode && g.level.mode !== "production"
-          ? logisticsHints(g, 0, localControls)[0]?.text
-          : playerHint(g, p, localControls);
-      if (pHint) out.push({ player: 0, text: pHint, tone: "info" });
+          ? logisticsHints(g, 0, localControls)[0]
+          : undefined;
+      const pHintText = lHint ? lHint.text : playerHint(g, p, localControls);
+      if (pHintText) out.push({ player: 0, text: pHintText, tone: lHint?.tone ?? "info" });
     }
     return out;
   }

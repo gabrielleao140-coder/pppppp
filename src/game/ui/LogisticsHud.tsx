@@ -30,8 +30,13 @@ import {
   PRODUCT_SYMBOL,
 } from "../sim/items";
 import { FORK_LEVEL2_MIN, MODAL_COLORS } from "../sim/logistics";
-import type { ProductKind, TransportModal } from "../sim/types";
-import { expeditionComboMultiplier, orderCargoValue, type WarehouseWave } from "../sim/warehouse";
+import type { DispatchLine, ProductKind, TransportModal } from "../sim/types";
+import {
+  expeditionComboMultiplier,
+  formatShipmentCargoLabel,
+  orderCargoValue,
+  type WarehouseWave,
+} from "../sim/warehouse";
 import { useUI } from "../store";
 import { DistributionTerminal } from "./DistributionTerminal";
 
@@ -104,9 +109,9 @@ export function LogisticsHud() {
     else requestTerminalClose(terminalPlayer);
   };
 
-  const handleDispatch = (product: ProductKind, quantity: number, modal: TransportModal) => {
-    if (onlineRole === "guest") sendTerminalDispatch(product, quantity, modal);
-    else requestTerminalDispatch(terminalPlayer, product, quantity, modal);
+  const handleDispatch = (lines: DispatchLine[], modal: TransportModal) => {
+    if (onlineRole === "guest") sendTerminalDispatch(lines, modal);
+    else requestTerminalDispatch(terminalPlayer, lines, modal);
   };
 
   return (
@@ -438,11 +443,10 @@ export function LogisticsHud() {
               >
                 <span className="flex items-center gap-1 font-semibold text-foreground">
                   <ModalIcon modal={sh.modal} className="h-3 w-3" />
-                  <span>
-                    {sh.quantity}× {PRODUCT_LABEL[sh.product]}
-                  </span>
+                  <span>{formatShipmentCargoLabel(sh)}</span>
                   <span className="text-[10px] text-muted-foreground">
                     · {MODAL_NAMES[sh.modal]}
+                    {sh.capacity ? ` ${sh.quantity}/${sh.capacity}` : ""}
                   </span>
                 </span>
                 <span className="flex items-center gap-1 tabular">

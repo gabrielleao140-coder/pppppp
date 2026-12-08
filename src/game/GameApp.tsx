@@ -160,6 +160,10 @@ export function GameApp() {
     const onKey = (e: KeyboardEvent) => {
       const s = useUI.getState();
       if (e.code !== "Escape" || s.screen !== "game") return;
+      if (s.distributionGuideOpen) {
+        s.closeDistributionGuide();
+        return;
+      }
       const terminalUsers = s.hud.logistics?.terminalUsers;
       if (terminalUsers && !s.paused) {
         if (s.onlineRole !== null) {

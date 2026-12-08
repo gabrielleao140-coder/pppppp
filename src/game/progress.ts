@@ -19,6 +19,7 @@ export interface Progress {
   difficultyMode: DifficultyMode;
   stockByProduct: ProductStock;
   agvTutorialSeen?: boolean;
+  distributionGuideSeen?: boolean;
 }
 export function splitLegacyStock(totalRaw: number): ProductStock {
   const total = Math.max(0, Math.min(99, Math.floor(Number.isFinite(totalRaw) ? totalRaw : 0)));
@@ -46,6 +47,7 @@ export function defaultProgress(): Progress {
     difficultyMode: "auto",
     stockByProduct: { lanterna: 3, radio: 3, controle: 2 },
     agvTutorialSeen: false,
+    distributionGuideSeen: false,
   };
 }
 export function normalizeNames(names: string[]) {
@@ -114,6 +116,7 @@ export function parseProgress(raw: unknown): Progress {
       : fallback.names,
   );
   fallback.agvTutorialSeen = data.agvTutorialSeen === true;
+  fallback.distributionGuideSeen = data.distributionGuideSeen === true;
   return fallback;
 }
 export function readProgress(): Progress {

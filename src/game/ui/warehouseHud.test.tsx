@@ -154,6 +154,7 @@ describe("HUD e netcode da Fase 2 (1 e 2 jogadores)", () => {
     }));
     const openHtml = renderHtml(<LogisticsHud />);
     expect(openHtml).toContain("Terminal de Distribuição");
+    expect(openHtml).toContain("Montar Remessa");
     expect(openHtml).toContain("Rodoviário");
     expect(openHtml).toContain("Ferroviário");
     expect(openHtml).toContain("Aeroviário");
@@ -164,6 +165,42 @@ describe("HUD e netcode da Fase 2 (1 e 2 jogadores)", () => {
     expect(openHtml).toContain("8c");
     expect(openHtml).toContain("Bloco");
     expect(openHtml).toContain("Embarque");
+    expect(openHtml).toContain("Frete cheio");
+
+    // Remessa mista com frete cheio aparece formatada no HUD fechado
+    useUI.setState((s) => ({
+      hud: {
+        ...s.hud,
+        logistics: s.hud.logistics
+          ? {
+              ...s.hud.logistics,
+              terminalUsers: [false],
+              activeShipments: [
+                {
+                  id: 8,
+                  modal: "ferroviario",
+                  product: "misto",
+                  products: { lanterna: 2, radio: 1, controle: 2 },
+                  quantity: 5,
+                  capacity: 5,
+                  fullLoad: true,
+                  totalValue: 132,
+                  tripCost: 11,
+                  stagedBonusCoins: 2,
+                  timeLeft: 18,
+                  totalTime: 20,
+                  delayed: false,
+                  delayExtra: 0,
+                  minDeadline: 30,
+                },
+              ],
+            }
+          : undefined,
+      },
+    }));
+    const mixedHtml = renderHtml(<LogisticsHud />);
+    expect(mixedHtml).toContain("2A + 1B + 2C");
+    expect(mixedHtml).toContain("5/5");
   });
 
   it("renderiza SplitWarehouseHud para 2 jogadores com terminal no quadrante do operador e guia atualizado", () => {
@@ -450,13 +487,17 @@ describe("HUD e netcode da Fase 2 (1 e 2 jogadores)", () => {
         tu: [true, false],
         sh: [
           {
+            v: 2,
             id: 4,
             modal: "aeroviario",
-            product: "radio",
-            quantity: 1,
+            product: "misto",
+            products: { lanterna: 1, radio: 1 },
+            quantity: 2,
+            capacity: 2,
+            fullLoad: true,
             owner: 0,
-            totalValue: 42,
-            tripCost: 26,
+            totalValue: 70,
+            tripCost: 21,
             stagedBonusCoins: 2,
             timeLeft: 5.5,
             totalTime: 6,

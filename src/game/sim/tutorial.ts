@@ -5,8 +5,23 @@ import type { Game } from "./game";
 import type { EventTarget } from "./hints";
 import { isProduct } from "./items";
 import { FORK_LEVEL2_MIN, oldestFefoCargo, targetAlignmentInfo } from "./logistics";
-import type { Item, ItemKind, LabelColor, ProductKind, Tile } from "./types";
-import { AGV_CONTROL, SUPPLIER_DOCK, TERMINAL_POINT, ZONES } from "./warehouseWorld";
+import { estimateTerminalDispatch } from "./warehouse";
+import type {
+  Item,
+  ItemKind,
+  LabelColor,
+  ProductKind,
+  TerminalPreviewSnapshot,
+  Tile,
+  TransportModal,
+} from "./types";
+import {
+  AGV_CONTROL,
+  MODAL_STATIONS,
+  SUPPLIER_DOCK,
+  TERMINAL_POINT,
+  ZONES,
+} from "./warehouseWorld";
 
 export interface TutorialStepSnapshot {
   id: string;
@@ -44,6 +59,21 @@ export interface TutorialState {
     stored: number;
     expedited: number;
     distributed: number;
+    shipments: number;
+  };
+  dist: {
+    urgentOrderId: number;
+    largeOrderId: number;
+    baselinePreviewKey: string;
+    selectedUrgentOrder: boolean;
+    initialModal: TransportModal;
+    seenModals: TransportModal[];
+    comparedFast: boolean;
+    comparedLarge: boolean;
+    seenMixed: boolean;
+    seenFullLoad: boolean;
+    dispatchedInStep: boolean;
+    dispatchedAt: number;
   };
 }
 
@@ -694,6 +724,95 @@ function setupWarehouseTrainingScene(g: Game) {
   s.nextCargo = 3;
 }
 
+function previewKey(p: TerminalPreviewSnapshot | null | undefined): string {
+  if (!p) return "";
+  const lines = [...p.lines]
+    .filter((l) => l.quantity > 0)
+    .sort((a, b) => a.product.localeCompare(b.product))
+    .map((l) => `${l.product}:${l.quantity}`)
+    .join(",");
+  return `${p.modal}|${lines}|${p.selectedOrderId ?? ""}`;
+}
+
+function ensureDistributionTrainingData(g: Game, st: TutorialState) {
+  const s = g.logistics;
+  const d = s.delivery;
+  const wantedStored: Record<ProductKind, number> = {
+    lanterna: 1,
+    radio: 4,
+    controle: 2,
+  };
+  for (const product of ["lanterna", "radio", "controle"] as const) {
+    let have = s.cargo.filter(
+      (c) =>
+        !c.holder &&
+        c.product === product &&
+        (c.status === "armazenado" || c.status === "embarque"),
+    ).length;
+    while (have < wantedStored[product]) {
+      const slotIdx = s.slots.findIndex(
+        (q) =>
+          (q.kind === "bloco" || q.kind === "porta_paletes") &&
+          q.product === product &&
+          q.level === 0 &&
+          q.cargo < 0,
+      );
+      const slot = slotIdx >= 0 ? s.slots[slotIdx] : undefined;
+      if (!slot) break;
+      const id = s.nextCargo++;
+      slot.cargo = id;
+      s.cargo.push({
+        id,
+        x: slot.x,
+        y: 0.22,
+        z: slot.z,
+        modal: "rodoviario",
+        product,
+        size: "palete",
+        status: "armazenado",
+        holder: null,
+        slot: slotIdx,
+        storedOnce: true,
+        cooldown: 0,
+        deadline: g.time + 120,
+      });
+      have++;
+    }
+  }
+
+  let urgent = d.warehouseOrders.find((o) => o.product === "controle" && o.vip);
+  let large = d.warehouseOrders.find((o) => o.product === "radio" && o.quantity >= 4);
+  if (!urgent || !large) {
+    const urgentOrder = {
+      id: d.nextWarehouseOrderId++,
+      product: "controle" as const,
+      quantity: 1,
+      fulfilled: 0,
+      timeLeft: 12,
+      total: 30,
+      vip: true,
+      wave: 1 as const,
+      value: 42,
+    };
+    const largeOrder = {
+      id: d.nextWarehouseOrderId++,
+      product: "radio" as const,
+      quantity: 4,
+      fulfilled: 0,
+      timeLeft: 30,
+      total: 60,
+      vip: false,
+      wave: 2 as const,
+      value: 100,
+    };
+    d.warehouseOrders = [urgentOrder, largeOrder];
+    urgent = urgentOrder;
+    large = largeOrder;
+  }
+  st.dist.urgentOrderId = urgent.id;
+  st.dist.largeOrderId = large.id;
+}
+
 const WAREHOUSE_STEPS: TutorialStepDef[] = [
   {
     id: "wh_receive",
@@ -890,50 +1009,8 @@ const WAREHOUSE_STEPS: TutorialStepDef[] = [
         if (j) j.owner = -1;
         w0.jack = -1;
       }
-      // Garante pelo menos 1 palete armazenado para o jogador ver no Terminal.
-      const hasStored = s.cargo.some(
-        (c) => !c.holder && (c.status === "armazenado" || c.status === "embarque"),
-      );
-      if (!hasStored) {
-        const slotIdx = s.slots.findIndex(
-          (q) => q.kind === "bloco" && q.product === "lanterna" && q.level === 0 && q.cargo < 0,
-        );
-        const slot = slotIdx >= 0 ? s.slots[slotIdx] : undefined;
-        if (slot) {
-          const id = s.nextCargo++;
-          slot.cargo = id;
-          s.cargo.push({
-            id,
-            x: slot.x,
-            y: 0.22,
-            z: slot.z,
-            modal: "rodoviario",
-            product: "lanterna",
-            size: "palete",
-            status: "armazenado",
-            holder: null,
-            slot: slotIdx,
-            storedOnce: true,
-            cooldown: 0,
-            deadline: g.time + 120,
-          });
-        }
-      }
-      if (d.warehouseOrders.length === 0) {
-        d.warehouseOrders = [
-          {
-            id: d.nextWarehouseOrderId++,
-            product: "lanterna",
-            quantity: 1,
-            fulfilled: 0,
-            timeLeft: 999,
-            total: 999,
-            vip: false,
-            wave: 1,
-            value: 32,
-          },
-        ];
-      }
+      // Garante estoque variado e pedidos didáticos para o roteiro de distribuição.
+      ensureDistributionTrainingData(g, st);
     },
     isDone(g, st) {
       return (
@@ -952,38 +1029,206 @@ const WAREHOUSE_STEPS: TutorialStepDef[] = [
     },
   },
   {
-    id: "wh_dispatch_modal",
-    title: "Expedir via modal no Terminal",
-    text: "No Terminal de Distribuição, selecione o produto em estoque, escolha o modal (1–4) e clique em Expedir.",
+    id: "wh_dist_read_order",
+    title: "Ler pedido: produto, qtd e prazo",
+    text: "Em Pedidos Ativos, cada linha mostra produto, quantidade e prazo em segundos. Clique no pedido urgente de 1 Controle (VIP, 12 s) ou ajuste Controle na remessa.",
     prepare(g, st) {
-      const s = g.logistics;
-      const d = s.delivery;
-      st.baseline.expedited = s.expedited;
-      st.baseline.delivered = d.delivered;
-      if (d.warehouseOrders.length === 0) {
-        d.warehouseOrders = [
-          {
-            id: d.nextWarehouseOrderId++,
-            product: "lanterna",
-            quantity: 1,
-            fulfilled: 0,
-            timeLeft: 999,
-            total: 999,
-            vip: false,
-            wave: 1,
-            value: 32,
-          },
-        ];
+      ensureDistributionTrainingData(g, st);
+      st.dist.baselinePreviewKey = previewKey(g.logistics.delivery.terminalPreviewByPlayer[0]);
+      st.dist.selectedUrgentOrder = false;
+    },
+    maintain(g, st) {
+      const p = g.logistics.delivery.terminalPreviewByPlayer[0];
+      if (!p) return;
+      const hasControle = p.lines.some((l) => l.product === "controle" && l.quantity >= 1);
+      if (
+        p.selectedOrderId === st.dist.urgentOrderId ||
+        (hasControle && previewKey(p) !== st.dist.baselinePreviewKey)
+      ) {
+        st.dist.selectedUrgentOrder = true;
       }
     },
     isDone(g, st) {
+      return st.dist.selectedUrgentOrder || g.logistics.delivery.activeShipments.length > 0;
+    },
+    target() {
+      return {
+        kind: "tutorial",
+        x: TERMINAL_POINT.x,
+        z: TERMINAL_POINT.z,
+        label: "Ler pedido urgente no Terminal",
+      };
+    },
+  },
+  {
+    id: "wh_dist_traffic_light",
+    title: "Ler semáforo: trânsito × prazo",
+    text: "Compare o trânsito (tempo de viagem) com o prazo do pedido: Verde = No prazo, Amarelo = Em risco e Vermelho = Vai atrasar. Alterne os modais (1–4) para ver o semáforo mudar.",
+    prepare(g, st) {
+      ensureDistributionTrainingData(g, st);
+      const cur =
+        g.logistics.delivery.terminalPreviewByPlayer[0]?.modal ??
+        g.logistics.delivery.selectedModal;
+      st.dist.initialModal = cur;
+      st.dist.seenModals = [];
+    },
+    maintain(g, st) {
+      const cur =
+        g.logistics.delivery.terminalPreviewByPlayer[0]?.modal ??
+        g.logistics.delivery.selectedModal;
+      if (cur !== st.dist.initialModal || st.dist.seenModals.length > 0) {
+        if (!st.dist.seenModals.includes(st.dist.initialModal)) {
+          st.dist.seenModals.push(st.dist.initialModal);
+        }
+        if (!st.dist.seenModals.includes(cur)) {
+          st.dist.seenModals.push(cur);
+        }
+      }
+    },
+    isDone(g, st) {
+      return st.dist.seenModals.length >= 2 || g.logistics.delivery.activeShipments.length > 0;
+    },
+    target() {
+      return {
+        kind: "tutorial",
+        x: TERMINAL_POINT.x,
+        z: TERMINAL_POINT.z,
+        label: "Comparar semáforo (1–4)",
+      };
+    },
+  },
+  {
+    id: "wh_dist_compare_modals",
+    title: "Comparar modal rápido × grande",
+    text: "Compare um caso urgente (Aéreo 3 ou Rodoviário 1) com um grande e folgado (Ferroviário 2 ou Marítimo 4). Selecione um rápido e um grande para comparar prazo e capacidade.",
+    prepare(g, st) {
+      ensureDistributionTrainingData(g, st);
+      st.dist.comparedFast = false;
+      st.dist.comparedLarge = false;
+    },
+    maintain(g, st) {
+      const cur =
+        g.logistics.delivery.terminalPreviewByPlayer[0]?.modal ??
+        g.logistics.delivery.selectedModal;
+      if (cur === "aeroviario" || cur === "rodoviario") st.dist.comparedFast = true;
+      if (cur === "ferroviario" || cur === "maritimo") st.dist.comparedLarge = true;
+    },
+    isDone(g, st) {
       return (
-        g.logistics.expedited > st.baseline.expedited ||
-        g.logistics.delivery.activeShipments.length > 0 ||
-        g.logistics.delivery.delivered > st.baseline.delivered
+        (st.dist.comparedFast && st.dist.comparedLarge) ||
+        g.logistics.delivery.activeShipments.length > 0
       );
     },
     target() {
+      return {
+        kind: "tutorial",
+        x: TERMINAL_POINT.x,
+        z: TERMINAL_POINT.z,
+        label: "Comparar Aéreo × Ferroviário/Marítimo",
+      };
+    },
+  },
+  {
+    id: "wh_dist_mixed_cargo",
+    title: "Montar remessa mista (2 produtos)",
+    text: "Para aproveitar a mesma viagem, monte uma carga mista com 2 produtos diferentes (ex.: Rádio + Controle) usando + ou A/D.",
+    prepare(g, st) {
+      ensureDistributionTrainingData(g, st);
+      st.dist.seenMixed = false;
+    },
+    maintain(g, st) {
+      const lines = g.logistics.delivery.terminalPreviewByPlayer[0]?.lines ?? [];
+      const distinct = lines.filter((l) => l.quantity > 0).length;
+      if (distinct >= 2) st.dist.seenMixed = true;
+    },
+    isDone(g, st) {
+      return (
+        st.dist.seenMixed ||
+        g.logistics.delivery.activeShipments.some((sh) => sh.product === "misto")
+      );
+    },
+    target() {
+      return {
+        kind: "tutorial",
+        x: TERMINAL_POINT.x,
+        z: TERMINAL_POINT.z,
+        label: "Juntar 2 produtos no Terminal",
+      };
+    },
+  },
+  {
+    id: "wh_dist_full_load",
+    title: "Ocupação e Frete Cheio (−20%)",
+    text: "Frete é o preço por viagem e ocupação é quanto da capacidade você usa. Preencha ≥75% de um modal para ativar Frete Cheio (−20%), como 4/5 no Ferroviário (2) ou 3/3 no Rodoviário (1).",
+    prepare(g, st) {
+      ensureDistributionTrainingData(g, st);
+      st.dist.seenFullLoad = false;
+    },
+    maintain(g, st) {
+      const p = g.logistics.delivery.terminalPreviewByPlayer[0];
+      if (!p) return;
+      const total = p.lines.reduce((sum, l) => sum + Math.max(0, Math.floor(l.quantity)), 0);
+      if (total > 0 && estimateTerminalDispatch(p.modal, p.lines, null, 0, 0).hasFullLoad) {
+        st.dist.seenFullLoad = true;
+      }
+    },
+    isDone(g, st) {
+      return st.dist.seenFullLoad || g.logistics.delivery.activeShipments.some((sh) => sh.fullLoad);
+    },
+    target() {
+      return {
+        kind: "tutorial",
+        x: TERMINAL_POINT.x,
+        z: TERMINAL_POINT.z,
+        label: "Atingir Frete Cheio (≥75%)",
+      };
+    },
+  },
+  {
+    id: "wh_dist_confirm_track",
+    title: "Expedir e acompanhar a viagem",
+    text: "Clique em Expedir (ou aperte E no J1) e acompanhe a remessa na barra 'Em trânsito' e no mapa até a entrega.",
+    prepare(g, st) {
+      ensureDistributionTrainingData(g, st);
+      st.baseline.expedited = g.logistics.expedited;
+      st.baseline.delivered = g.logistics.delivery.delivered;
+      st.baseline.shipments = g.logistics.delivery.activeShipments.length;
+      st.dist.dispatchedInStep = false;
+      st.dist.dispatchedAt = -1;
+    },
+    maintain(g, st) {
+      const d = g.logistics.delivery;
+      if (
+        !st.dist.dispatchedInStep &&
+        (d.activeShipments.length > st.baseline.shipments ||
+          g.logistics.expedited > st.baseline.expedited ||
+          d.delivered > st.baseline.delivered)
+      ) {
+        st.dist.dispatchedInStep = true;
+        st.dist.dispatchedAt = g.time;
+      }
+    },
+    isDone(g, st) {
+      const d = g.logistics.delivery;
+      return (
+        st.dist.dispatchedInStep &&
+        (g.time - st.dist.dispatchedAt >= 1.5 ||
+          g.logistics.expedited > st.baseline.expedited ||
+          d.delivered > st.baseline.delivered)
+      );
+    },
+    target(g) {
+      const sh = g.logistics.delivery.activeShipments[0];
+      if (sh) {
+        const cargo = g.logistics.cargo.find((c) => c.id === sh.cargoIds[0]);
+        const station = MODAL_STATIONS[sh.modal];
+        return {
+          kind: "tutorial",
+          x: cargo?.x ?? station.x,
+          z: cargo?.z ?? station.z,
+          label: "Acompanhar em trânsito",
+        };
+      }
       return {
         kind: "tutorial",
         x: TERMINAL_POINT.x,
@@ -1019,6 +1264,21 @@ export function createTutorialState(levelIndex: 0 | 1): TutorialState {
       stored: 0,
       expedited: 0,
       distributed: 0,
+      shipments: 0,
+    },
+    dist: {
+      urgentOrderId: -1,
+      largeOrderId: -1,
+      baselinePreviewKey: "",
+      selectedUrgentOrder: false,
+      initialModal: "rodoviario",
+      seenModals: [],
+      comparedFast: false,
+      comparedLarge: false,
+      seenMixed: false,
+      seenFullLoad: false,
+      dispatchedInStep: false,
+      dispatchedAt: -1,
     },
   };
 }
